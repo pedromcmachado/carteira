@@ -16,10 +16,10 @@ CAMINHO_CSV = "transacoes.csv"
 
 @st.cache_resource
 def obter_cliente_supabase() -> Client:
-    url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_KEY")
+    url = os.getenv("SUPABASE_URL") or st.secrets.get("SUPABASE_URL")
+    key = os.getenv("SUPABASE_KEY") or st.secrets.get("SUPABASE_KEY")
     if not url or not key:
-        raise ValueError("Faltam SUPABASE_URL ou SUPABASE_KEY no ficheiro .env.")
+        raise ValueError("Faltam SUPABASE_URL ou SUPABASE_KEY nas variáveis de ambiente / Secrets.")
     return create_client(url, key)
 
 
