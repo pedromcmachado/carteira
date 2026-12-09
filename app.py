@@ -1,224 +1,223 @@
-import csv
 from datetime import date
-import os
-from dotenv import load_dotenv
+import pandas as pd
 import streamlit as st
-from supabase import Client, create_client
-import yfinance as yf
 
-load_dotenv()
+from motor_carteira import (
+    atualizar_transacao,
+    calcular_carteira,
+    eliminar_transacao,
+    inserir_transacao,
+    ler_transacoes,
+    normalizar_moeda,
+    obter_cliente_supabase,
+)
 
-st.set_page_config(page_title="A Minha Carteira", layout="wide")
+
+st.set_page_config(page_title="Painel da Carteira de Investimentos", layout="wide")
 st.title("Painel da Carteira de Investimentos")
 
-CAMINHO_CSV = "transacoes.csv"
 
-
-@st.cache_resource
-def obter_cliente_supabase() -> Client:
-    url = os.getenv("SUPABASE_URL") or st.secrets.get("SUPABASE_URL")
-    key = os.getenv("SUPABASE_KEY") or st.secrets.get("SUPABASE_KEY")
-    if not url or not key:
-        raise ValueError("Faltam SUPABASE_URL ou SUPABASE_KEY nas variáveis de ambiente / Secrets.")
-    return create_client(url, key)
-
-
-@st.cache_data(ttl=300)
-def obter_taxa_eur_usd() -> float:
-    dados = yf.Ticker("EURUSD=X").history(period="5d")
-    if dados.empty:
-        raise ValueError("Não foi possível obter a taxa de câmbio EUR/USD.")
-    return float(dados["Close"].dropna().iloc[-1])
-
-
-@st.cache_data(ttl=300)
-def obter_preco_e_moeda(ticker: str, taxa_eur_usd: float) -> tuple[float, str]:
-    ativo_yf = yf.Ticker(ticker)
-    moeda = "EUR"
-    try:
-        info_moeda = ativo_yf.fast_info.get("currency")
-        if info_moeda:
-            moeda = info_moeda.upper()
-    except Exception:
-        pass
-
-    historico = ativo_yf.history(period="5d")
-    if historico.empty:
-        raise ValueError(f"Não foi possível obter cotação para {ticker}.")
-
-    preco_original = float(historico["Close"].dropna().iloc[-1])
-    preco_eur = preco_original / taxa_eur_usd if moeda == "USD" else preco_original
-    return preco_eur, moeda
-
-
-def importar_csv_se_vazio(supabase: Client, caminho_csv: str = CAMINHO_CSV) -> None:
-    """Se a tabela na cloud estiver vazia e existir transacoes.csv, migra os dados."""
-    existente = supabase.table("transacoes").select("id").limit(1).execute()
-    if existente.data:
-        return
-
-    if not os.path.exists(caminho_csv):
-        return
-
-    linhas_para_inserir = []
-    with open(caminho_csv, mode="r", encoding="utf-8") as ficheiro:
-        leitor = csv.DictReader(ficheiro)
-        for linha in leitor:
-            if not linha.get("Data") or not linha.get("Ticker"):
-                continue
-            linhas_para_inserir.append({
-                "Data": linha["Data"].strip(),
-                "Ticker": linha["Ticker"].strip().upper(),
-                "Tipo": linha["Tipo"].strip(),
-                "Quantidade": float(linha["Quantidade"]),
-                "Preco": float(linha["Preco"]),
-                "Comissao": float(linha["Comissao"]),
-            })
-
-    if linhas_para_inserir:
-        supabase.table("transacoes").insert(linhas_para_inserir).execute()
-
-
-def adicionar_transacao_cloud(
-    supabase: Client,
-    data_op: date,
-    ticker: str,
-    tipo: str,
-    quantidade: float,
-    preco: float,
-    comissao: float,
-) -> None:
-    nova_linha = {
-        "Data": data_op.isoformat(),
-        "Ticker": ticker.strip().upper(),
-        "Tipo": tipo,
-        "Quantidade": float(quantidade),
-        "Preco": float(preco),
-        "Comissao": float(comissao),
-    }
-    supabase.table("transacoes").insert(nova_linha).execute()
-
-
-def carregar_posicoes_cloud(supabase: Client) -> dict:
-    resposta = supabase.table("transacoes").select("*").order("Data", desc=False).order("id", desc=False).execute()
-    linhas = resposta.data or []
-
-    posicoes = {}
-    for linha in linhas:
-        ticker = str(linha["Ticker"]).strip().upper()
-        tipo = str(linha["Tipo"]).strip()
-        qtd = float(linha["Quantidade"])
-        preco = float(linha["Preco"])
-        comissao = float(linha["Comissao"])
-
-        if ticker not in posicoes:
-            posicoes[ticker] = {
-                "quantidade": 0.0,
-                "custo_total": 0.0,
-                "dividendos": 0.0,
-            }
-
-        if tipo == "Compra":
-            posicoes[ticker]["quantidade"] += qtd
-            posicoes[ticker]["custo_total"] += (qtd * preco) + comissao
-
-        elif tipo == "Venda":
-            if qtd <= posicoes[ticker]["quantidade"] and posicoes[ticker]["quantidade"] > 0:
-                preco_medio = posicoes[ticker]["custo_total"] / posicoes[ticker]["quantidade"]
-                posicoes[ticker]["quantidade"] -= qtd
-                posicoes[ticker]["custo_total"] -= qtd * preco_medio
-                if posicoes[ticker]["quantidade"] == 0:
-                    posicoes[ticker]["custo_total"] = 0.0
-
-        elif tipo == "Dividendo":
-            posicoes[ticker]["dividendos"] += (qtd * preco) - comissao
-
-    return posicoes
-
-
-# --- Corpo principal ---
-try:
+@st.cache_data(ttl=120)
+def carregar_dados_carteira():
     supabase = obter_cliente_supabase()
-    importar_csv_se_vazio(supabase, CAMINHO_CSV)
+    transacoes = ler_transacoes(supabase)
+    resumo = calcular_carteira(transacoes)
+    return transacoes, resumo
 
-    # Barra lateral: Nova transação na cloud
-    with st.sidebar:
-        st.header("Nova Transação (Cloud)")
-        with st.form("form_transacao", clear_on_submit=True):
-            data_op = st.date_input("Data", value=date.today())
-            ticker_input = st.text_input("Ticker", placeholder="Ex: VWCE.DE ou AAPL")
-            tipo_op = st.selectbox("Tipo", ["Compra", "Venda", "Dividendo"])
-            qtd_input = st.number_input("Quantidade", min_value=0.0001, value=1.0, step=1.0, format="%.4f")
-            preco_input = st.number_input("Preço (€)", min_value=0.0, value=100.0, step=0.01, format="%.2f")
-            comissao_input = st.number_input("Comissão (€)", min_value=0.0, value=0.0, step=0.01, format="%.2f")
 
-            submeter = st.form_submit_button("Guardar na cloud", use_container_width=True)
+try:
+    transacoes, resumo = carregar_dados_carteira()
+except Exception as e:
+    st.error(f"Ocorreu um problema ao carregar os dados: {e}")
+    st.stop()
 
-            if submeter:
-                if not ticker_input.strip():
-                    st.warning("Indica um Ticker antes de guardar.")
-                else:
-                    adicionar_transacao_cloud(
-                        supabase=supabase,
-                        data_op=data_op,
-                        ticker=ticker_input,
-                        tipo=tipo_op,
-                        quantidade=qtd_input,
-                        preco=preco_input,
-                        comissao=comissao_input,
+
+for aviso in resumo.get("avisos", []):
+    st.warning(aviso)
+
+
+# --- Métricas globais ---
+col_m1, col_m2, col_m3, col_m4, col_m5 = st.columns(5)
+col_m1.metric("Valor atual", f"{resumo['valor_atual']:.2f} €")
+col_m2.metric("Custo total", f"{resumo['custo_total']:.2f} €")
+col_m3.metric(
+    "Lucro / Prejuízo",
+    f"{resumo['lucro_total']:+.2f} €",
+    f"{resumo['rentabilidade_pct']:+.2f}%",
+)
+col_m4.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
+col_m5.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
+
+
+tab_resumo, tab_nova, tab_gerir = st.tabs(
+    ["Posições", "Nova transação", "Editar / Apagar transações"]
+)
+
+
+# --- Separador 1: Posições atuais ---
+with tab_resumo:
+    st.subheader("Posições da carteira")
+    if resumo["posicoes"]:
+        df_posicoes = pd.DataFrame(resumo["posicoes"])
+        st.dataframe(df_posicoes, use_container_width=True, hide_index=True)
+    else:
+        st.info("Ainda não existem posições calculadas.")
+
+
+# --- Separador 2: Inserir nova transação ---
+with tab_nova:
+    st.subheader("Registar nova transação")
+    with st.form("form_nova_transacao", clear_on_submit=True):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            data_mov = st.date_input("Data", value=date.today())
+            tipo_mov = st.selectbox("Tipo", ["Compra", "Venda", "Dividendo", "Comissão"])
+        with c2:
+            ticker_mov = st.text_input("Ticker", placeholder="Ex.: VWCE.DE, EDP.LS, AAPL").strip().upper()
+            moeda_mov = st.selectbox("Moeda", ["EUR", "USD"])
+        with c3:
+            qtd_mov = st.number_input("Quantidade", min_value=0.0, step=0.01, format="%.6f")
+            preco_mov = st.number_input("Preco", min_value=0.0, step=0.01, format="%.4f")
+
+        comissao_mov = st.number_input("Comissao", min_value=0.0, step=0.01, format="%.2f")
+        guardar = st.form_submit_button("Guardar no Supabase")
+
+    if guardar:
+        if not ticker_mov:
+            st.warning("Preenche o campo Ticker antes de guardar.")
+        elif tipo_mov in ["Compra", "Venda"] and (qtd_mov <= 0 or preco_mov <= 0):
+            st.warning("Para Compra ou Venda, Quantidade e Preco devem ser maiores que zero.")
+        elif tipo_mov == "Dividendo" and qtd_mov * preco_mov <= 0:
+            st.warning("Para Dividendo, indica Quantidade e Preco maiores que zero.")
+        elif tipo_mov == "Comissão" and comissao_mov <= 0:
+            st.warning("Para Comissão, indica um valor de Comissao maior que zero.")
+        else:
+            try:
+                supabase = obter_cliente_supabase()
+                inserir_transacao(
+                    supabase,
+                    {
+                        "Data": data_mov,
+                        "Ticker": ticker_mov,
+                        "Tipo": tipo_mov,
+                        "Quantidade": qtd_mov,
+                        "Comissao": comissao_mov,
+                        "Preco": preco_mov,
+                        "Moeda": moeda_mov,
+                    },
+                )
+                st.cache_data.clear()
+                st.success("Transação guardada no Supabase!")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao guardar no Supabase: {e}")
+
+
+# --- Separador 3: Histórico, editar e apagar ---
+with tab_gerir:
+    st.subheader("Histórico de transações")
+    if not transacoes:
+        st.info("Não existem transações na tabela.")
+    else:
+        df_hist = pd.DataFrame(transacoes)
+        st.dataframe(df_hist, use_container_width=True, hide_index=True)
+
+        st.divider()
+        st.subheader("Editar ou apagar uma transação")
+
+        opcoes_ids = [t["id"] for t in transacoes if "id" in t]
+        mapa_transacoes = {t["id"]: t for t in transacoes if "id" in t}
+
+        id_escolhido = st.selectbox(
+            "Seleciona o ID da transação",
+            options=opcoes_ids,
+            format_func=lambda tid: (
+                f"#{tid} | {mapa_transacoes[tid].get('Data')} | "
+                f"{mapa_transacoes[tid].get('Ticker')} | {mapa_transacoes[tid].get('Tipo')} | "
+                f"{normalizar_moeda(mapa_transacoes[tid].get('Moeda'))}"
+            ),
+        )
+
+        atual = mapa_transacoes[id_escolhido]
+        data_atual = pd.to_datetime(atual["Data"]).date() if atual.get("Data") else date.today()
+        tipos_opcoes = ["Compra", "Venda", "Dividendo", "Comissão"]
+        idx_tipo = tipos_opcoes.index(atual["Tipo"]) if atual.get("Tipo") in tipos_opcoes else 0
+        moedas_opcoes = ["EUR", "USD"]
+        moeda_atual = normalizar_moeda(atual.get("Moeda"))
+        idx_moeda = moedas_opcoes.index(moeda_atual)
+
+        with st.form("form_editar_transacao"):
+            e1, e2, e3 = st.columns(3)
+            with e1:
+                edit_data = st.date_input("Data", value=data_atual, key="edit_data")
+                edit_tipo = st.selectbox("Tipo", tipos_opcoes, index=idx_tipo, key="edit_tipo")
+            with e2:
+                edit_ticker = st.text_input(
+                    "Ticker", value=str(atual.get("Ticker", "")), key="edit_ticker"
+                ).strip().upper()
+                edit_moeda = st.selectbox("Moeda", moedas_opcoes, index=idx_moeda, key="edit_moeda")
+            with e3:
+                edit_qtd = st.number_input(
+                    "Quantidade",
+                    min_value=0.0,
+                    value=float(atual.get("Quantidade") or 0.0),
+                    step=0.01,
+                    format="%.6f",
+                    key="edit_qtd",
+                )
+                edit_preco = st.number_input(
+                    "Preco",
+                    min_value=0.0,
+                    value=float(atual.get("Preco") or 0.0),
+                    step=0.01,
+                    format="%.4f",
+                    key="edit_preco",
+                )
+
+            edit_comissao = st.number_input(
+                "Comissao",
+                min_value=0.0,
+                value=float(atual.get("Comissao") or 0.0),
+                step=0.01,
+                format="%.2f",
+                key="edit_comissao",
+            )
+
+            b_col1, b_col2 = st.columns(2)
+            atualizar_btn = b_col1.form_submit_button("Guardar alterações")
+            apagar_btn = b_col2.form_submit_button("Apagar transação")
+
+        if atualizar_btn:
+            if not edit_ticker:
+                st.warning("O campo Ticker não pode ficar vazio.")
+            else:
+                try:
+                    supabase = obter_cliente_supabase()
+                    atualizar_transacao(
+                        supabase,
+                        id_escolhido,
+                        {
+                            "Data": edit_data,
+                            "Ticker": edit_ticker,
+                            "Tipo": edit_tipo,
+                            "Quantidade": edit_qtd,
+                            "Comissao": edit_comissao,
+                            "Preco": edit_preco,
+                            "Moeda": edit_moeda,
+                        },
                     )
-                    st.success("Transação guardada no Supabase!")
+                    st.cache_data.clear()
+                    st.success(f"Transação #{id_escolhido} atualizada!")
                     st.rerun()
+                except Exception as e:
+                    st.error(f"Erro ao atualizar transação: {e}")
 
-    taxa_eur_usd = obter_taxa_eur_usd()
-    posicoes = carregar_posicoes_cloud(supabase)
-
-    custo_total_carteira = 0.0
-    valor_atual_carteira = 0.0
-    total_dividendos_carteira = 0.0
-    linhas_tabela = []
-
-    for ticker, dados in posicoes.items():
-        qtd_atual = dados["quantidade"]
-        custo = dados["custo_total"]
-        dividendos = dados["dividendos"]
-        preco_medio = (custo / qtd_atual) if qtd_atual > 0 else 0.0
-
-        preco_atual_eur, moeda_origem = obter_preco_e_moeda(ticker, taxa_eur_usd)
-        valor_posicao_eur = qtd_atual * preco_atual_eur
-        mais_valia = valor_posicao_eur - custo
-        rentabilidade_pct = (mais_valia / custo * 100) if custo > 0 else 0.0
-
-        custo_total_carteira += custo
-        valor_atual_carteira += valor_posicao_eur
-        total_dividendos_carteira += dividendos
-
-        linhas_tabela.append({
-            "Ativo": ticker,
-            "Moeda": moeda_origem,
-            "Quantidade": qtd_atual,
-            "Preço Médio (€)": round(preco_medio, 2),
-            "Preço Atual (€)": round(preco_atual_eur, 2),
-            "Custo Total (€)": round(custo, 2),
-            "Valor Atual (€)": round(valor_posicao_eur, 2),
-            "Lucro/Prejuízo (€)": round(mais_valia, 2),
-            "Rentabilidade (%)": round(rentabilidade_pct, 2),
-            "Dividendos (€)": round(dividendos, 2),
-        })
-
-    lucro_total = valor_atual_carteira - custo_total_carteira
-    rentabilidade_total = (lucro_total / custo_total_carteira * 100) if custo_total_carteira > 0 else 0.0
-
-    st.caption(f"Dados alojados no Supabase | Taxa EUR/USD: {taxa_eur_usd:.4f} (cache de 5 min)")
-
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Valor Atual", f"{valor_atual_carteira:,.2f} €")
-    col2.metric("Total Investido", f"{custo_total_carteira:,.2f} €")
-    col3.metric("Lucro / Prejuízo", f"{lucro_total:+,.2f} €", f"{rentabilidade_total:+.2f}%")
-    col4.metric("Dividendos", f"{total_dividendos_carteira:,.2f} €")
-
-    st.subheader("Posições da Carteira")
-    st.dataframe(linhas_tabela, use_container_width=True, hide_index=True)
-
-except Exception as erro:
-    st.error(f"Ocorreu um problema ao carregar os dados: {erro}")
+        if apagar_btn:
+            try:
+                supabase = obter_cliente_supabase()
+                eliminar_transacao(supabase, id_escolhido)
+                st.cache_data.clear()
+                st.success(f"Transação #{id_escolhido} apagada!")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Erro ao apagar transação: {e}")
