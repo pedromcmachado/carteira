@@ -181,104 +181,161 @@ with tab_gerir:
         st.info("Não existem transações na tabela.")
     else:
         df_hist = pd.DataFrame(transacoes)
-        st.dataframe(df_hist, use_container_width=True, hide_index=True)
+
+        tickers_disponiveis = sorted(
+            {str(t.get("Ticker", "")).strip().upper() for t in transacoes if t.get("Ticker")}
+        )
+        tipos_disponiveis = sorted(
+            {str(t.get("Tipo", "")).strip() for t in transacoes if t.get("Tipo")}
+        )
+        moedas_disponiveis = sorted(
+            {normalizar_moeda(t.get("Moeda")) for t in transacoes}
+        )
+
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            filtro_tickers = st.multiselect(
+                "Filtrar por Ticker",
+                options=tickers_disponiveis,
+                placeholder="Todos os tickers",
+            )
+        with f2:
+            filtro_tipos = st.multiselect(
+                "Filtrar por Tipo",
+                options=tipos_disponiveis,
+                placeholder="Todos os tipos",
+            )
+        with f3:
+            filtro_moedas = st.multiselect(
+                "Filtrar por Moeda",
+                options=moedas_disponiveis,
+                placeholder="Todas as moedas",
+            )
+
+        df_filtrado = df_hist.copy()
+        if filtro_tickers:
+            df_filtrado = df_filtrado[
+                df_filtrado["Ticker"].astype(str).str.strip().str.upper().isin(filtro_tickers)
+            ]
+        if filtro_tipos:
+            df_filtrado = df_filtrado[
+                df_filtrado["Tipo"].astype(str).str.strip().isin(filtro_tipos)
+            ]
+        if filtro_moedas:
+            df_filtrado = df_filtrado[
+                df_filtrado["Moeda"].apply(normalizar_moeda).isin(filtro_moedas)
+            ]
+
+        st.caption(f"A mostrar {len(df_filtrado)} de {len(df_hist)} transações.")
+        st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
 
         st.divider()
         st.subheader("Editar ou apagar uma transação")
 
-        opcoes_ids = [t["id"] for t in transacoes if "id" in t]
-        mapa_transacoes = {t["id"]: t for t in transacoes if "id" in t}
-
-        id_escolhido = st.selectbox(
-            "Seleciona o ID da transação",
-            options=opcoes_ids,
-            format_func=lambda tid: (
-                f"#{tid} | {mapa_transacoes[tid].get('Data')} | "
-                f"{mapa_transacoes[tid].get('Ticker')} | {mapa_transacoes[tid].get('Tipo')} | "
-                f"{normalizar_moeda(mapa_transacoes[tid].get('Moeda'))}"
-            ),
+        usar_apenas_filtradas = st.checkbox(
+            "Limitar seleção de ID às transações filtradas",
+            value=True,
         )
 
-        atual = mapa_transacoes[id_escolhido]
-        data_atual = pd.to_datetime(atual["Data"]).date() if atual.get("Data") else date.today()
-        tipos_opcoes = ["Compra", "Venda", "Dividendo", "Comissão"]
-        idx_tipo = tipos_opcoes.index(atual["Tipo"]) if atual.get("Tipo") in tipos_opcoes else 0
-        moedas_opcoes = ["EUR", "USD"]
-        moeda_atual = normalizar_moeda(atual.get("Moeda"))
-        idx_moeda = moedas_opcoes.index(moeda_atual)
+        origem_edicao = (
+            df_filtrado.to_dict(orient="records") if usar_apenas_filtradas else transacoes
+        )
+        opcoes_ids = [t["id"] for t in origem_edicao if "id" in t]
+        mapa_transacoes = {t["id"]: t for t in transacoes if "id" in t}
 
-        with st.form("form_editar_transacao"):
-            e1, e2, e3 = st.columns(3)
-            with e1:
-                edit_data = st.date_input("Data", value=data_atual, key="edit_data")
-                edit_tipo = st.selectbox("Tipo", tipos_opcoes, index=idx_tipo, key="edit_tipo")
-            with e2:
-                edit_ticker = st.text_input(
-                    "Ticker", value=str(atual.get("Ticker", "")), key="edit_ticker"
-                ).strip().upper()
-                edit_moeda = st.selectbox("Moeda", moedas_opcoes, index=idx_moeda, key="edit_moeda")
-            with e3:
-                edit_qtd = st.number_input(
-                    "Quantidade",
-                    min_value=0.0,
-                    value=float(atual.get("Quantidade") or 0.0),
-                    step=0.01,
-                    format="%.6f",
-                    key="edit_qtd",
-                )
-                edit_preco = st.number_input(
-                    "Preco",
-                    min_value=0.0,
-                    value=float(atual.get("Preco") or 0.0),
-                    step=0.01,
-                    format="%.4f",
-                    key="edit_preco",
-                )
-
-            edit_comissao = st.number_input(
-                "Comissao",
-                min_value=0.0,
-                value=float(atual.get("Comissao") or 0.0),
-                step=0.01,
-                format="%.2f",
-                key="edit_comissao",
+        if not opcoes_ids:
+            st.info("Nenhuma transação corresponde aos filtros atuais para editar ou apagar.")
+        else:
+            id_escolhido = st.selectbox(
+                "Seleciona o ID da transação",
+                options=opcoes_ids,
+                format_func=lambda tid: (
+                    f"#{tid} | {mapa_transacoes[tid].get('Data')} | "
+                    f"{mapa_transacoes[tid].get('Ticker')} | {mapa_transacoes[tid].get('Tipo')} | "
+                    f"{normalizar_moeda(mapa_transacoes[tid].get('Moeda'))}"
+                ),
             )
 
-            b_col1, b_col2 = st.columns(2)
-            atualizar_btn = b_col1.form_submit_button("Guardar alterações")
-            apagar_btn = b_col2.form_submit_button("Apagar transação")
+            atual = mapa_transacoes[id_escolhido]
+            data_atual = pd.to_datetime(atual["Data"]).date() if atual.get("Data") else date.today()
+            tipos_opcoes = ["Compra", "Venda", "Dividendo", "Comissão"]
+            idx_tipo = tipos_opcoes.index(atual["Tipo"]) if atual.get("Tipo") in tipos_opcoes else 0
+            moedas_opcoes = ["EUR", "USD"]
+            moeda_atual = normalizar_moeda(atual.get("Moeda"))
+            idx_moeda = moedas_opcoes.index(moeda_atual)
 
-        if atualizar_btn:
-            if not edit_ticker:
-                st.warning("O campo Ticker não pode ficar vazio.")
-            else:
+            with st.form("form_editar_transacao"):
+                e1, e2, e3 = st.columns(3)
+                with e1:
+                    edit_data = st.date_input("Data", value=data_atual, key="edit_data")
+                    edit_tipo = st.selectbox("Tipo", tipos_opcoes, index=idx_tipo, key="edit_tipo")
+                with e2:
+                    edit_ticker = st.text_input(
+                        "Ticker", value=str(atual.get("Ticker", "")), key="edit_ticker"
+                    ).strip().upper()
+                    edit_moeda = st.selectbox("Moeda", moedas_opcoes, index=idx_moeda, key="edit_moeda")
+                with e3:
+                    edit_qtd = st.number_input(
+                        "Quantidade",
+                        min_value=0.0,
+                        value=float(atual.get("Quantidade") or 0.0),
+                        step=0.01,
+                        format="%.6f",
+                        key="edit_qtd",
+                    )
+                    edit_preco = st.number_input(
+                        "Preco",
+                        min_value=0.0,
+                        value=float(atual.get("Preco") or 0.0),
+                        step=0.01,
+                        format="%.4f",
+                        key="edit_preco",
+                    )
+
+                edit_comissao = st.number_input(
+                    "Comissao",
+                    min_value=0.0,
+                    value=float(atual.get("Comissao") or 0.0),
+                    step=0.01,
+                    format="%.2f",
+                    key="edit_comissao",
+                )
+
+                b_col1, b_col2 = st.columns(2)
+                atualizar_btn = b_col1.form_submit_button("Guardar alterações")
+                apagar_btn = b_col2.form_submit_button("Apagar transação")
+
+            if atualizar_btn:
+                if not edit_ticker:
+                    st.warning("O campo Ticker não pode ficar vazio.")
+                else:
+                    try:
+                        supabase = obter_cliente_supabase()
+                        atualizar_transacao(
+                            supabase,
+                            id_escolhido,
+                            {
+                                "Data": edit_data,
+                                "Ticker": edit_ticker,
+                                "Tipo": edit_tipo,
+                                "Quantidade": edit_qtd,
+                                "Comissao": edit_comissao,
+                                "Preco": edit_preco,
+                                "Moeda": edit_moeda,
+                            },
+                        )
+                        st.cache_data.clear()
+                        st.success(f"Transação #{id_escolhido} atualizada!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro ao atualizar transação: {e}")
+
+            if apagar_btn:
                 try:
                     supabase = obter_cliente_supabase()
-                    atualizar_transacao(
-                        supabase,
-                        id_escolhido,
-                        {
-                            "Data": edit_data,
-                            "Ticker": edit_ticker,
-                            "Tipo": edit_tipo,
-                            "Quantidade": edit_qtd,
-                            "Comissao": edit_comissao,
-                            "Preco": edit_preco,
-                            "Moeda": edit_moeda,
-                        },
-                    )
+                    eliminar_transacao(supabase, id_escolhido)
                     st.cache_data.clear()
-                    st.success(f"Transação #{id_escolhido} atualizada!")
+                    st.success(f"Transação #{id_escolhido} apagada!")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"Erro ao atualizar transação: {e}")
-
-        if apagar_btn:
-            try:
-                supabase = obter_cliente_supabase()
-                eliminar_transacao(supabase, id_escolhido)
-                st.cache_data.clear()
-                st.success(f"Transação #{id_escolhido} apagada!")
-                st.rerun()
-            except Exception as e:
-                st.error(f"Erro ao apagar transação: {e}")
+                    st.error(f"Erro ao apagar transação: {e}")
