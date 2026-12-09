@@ -38,7 +38,7 @@ for aviso in resumo.get("avisos", []):
 
 
 # --- Métricas globais ---
-col_m1, col_m2, col_m3, col_m4, col_m5 = st.columns(5)
+col_m1, col_m2, col_m3, col_m4, col_m5, col_m6 = st.columns(6)
 col_m1.metric("Valor atual", f"{resumo['valor_atual']:.2f} €")
 col_m2.metric("Custo total", f"{resumo['custo_total']:.2f} €")
 col_m3.metric(
@@ -46,14 +46,12 @@ col_m3.metric(
     f"{resumo['lucro_total']:+.2f} €",
     f"{resumo['rentabilidade_pct']:+.2f}%",
 )
-col_m4.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
-col_m5.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
-
-
+col_m4.metric("Mais-valias realizadas", f"{resumo['mais_valias_realizadas']:+.2f} €")
+col_m5.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
+col_m6.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
 tab_resumo, tab_nova, tab_gerir = st.tabs(
     ["Posições", "Nova transação", "Editar / Apagar transações"]
 )
-
 
 # --- Separador 1: Posições atuais ---
 with tab_resumo:

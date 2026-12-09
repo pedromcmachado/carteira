@@ -121,7 +121,7 @@ def obter_preco_e_moeda(ticker: str, taxa_eur_usd: float) -> tuple[float, str]:
 
 
 def calcular_carteira(transacoes: list[dict]) -> dict:
-    """Calcula posições, mais-valias e totais da carteira (em EUR) a partir das transações."""
+    """Calcula posições, mais-valias latentes/realizadas e totais da carteira (em EUR)."""
     taxa_eur_usd = obter_taxa_eur_usd()
     posicoes: dict[str, dict] = {}
     avisos: list[str] = []
@@ -142,6 +142,7 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
                 "quantidade": 0.0,
                 "custo_total": 0.0,
                 "dividendos": 0.0,
+                "mais_valias_realizadas": 0.0,
                 "moedas_tx": set(),
             }
 
@@ -161,8 +162,13 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
                     if posicoes[ticker]["quantidade"] > 0
                     else 0.0
                 )
+                custo_vendido = qtd * preco_medio
+                receita_liquida = (qtd * preco_eur_tx) - comissao_eur_tx
+                mais_valia_venda = receita_liquida - custo_vendido
+
+                posicoes[ticker]["mais_valias_realizadas"] += mais_valia_venda
                 posicoes[ticker]["quantidade"] -= qtd
-                posicoes[ticker]["custo_total"] -= qtd * preco_medio
+                posicoes[ticker]["custo_total"] -= custo_vendido
 
                 if posicoes[ticker]["quantidade"] <= 1e-12:
                     posicoes[ticker]["quantidade"] = 0.0
@@ -177,12 +183,14 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
     custo_total_carteira = 0.0
     valor_atual_carteira = 0.0
     total_dividendos_carteira = 0.0
+    total_mais_valias_realizadas = 0.0
     linhas_resumo = []
 
     for ticker, dados in posicoes.items():
         qtd_atual = dados["quantidade"]
         custo = dados["custo_total"]
         dividendos = dados["dividendos"]
+        mv_realizadas = dados["mais_valias_realizadas"]
         preco_medio = (custo / qtd_atual) if qtd_atual > 0 else 0.0
 
         preco_atual_eur, moeda_mercado = obter_preco_e_moeda(ticker, taxa_eur_usd)
@@ -193,6 +201,7 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
         custo_total_carteira += custo
         valor_atual_carteira += valor_posicao_eur
         total_dividendos_carteira += dividendos
+        total_mais_valias_realizadas += mv_realizadas
 
         linhas_resumo.append(
             {
@@ -205,6 +214,7 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
                 "Custo total (€)": round(custo, 2),
                 "Valor atual (€)": round(valor_posicao_eur, 2),
                 "Lucro/Prejuízo (€)": round(mais_valia_latente, 2),
+                "Mais-valias realizadas (€)": round(mv_realizadas, 2),
                 "Rentabilidade (%)": round(rentabilidade_pct, 2),
                 "Dividendos (€)": round(dividendos, 2),
             }
@@ -220,6 +230,7 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
         "custo_total": custo_total_carteira,
         "valor_atual": valor_atual_carteira,
         "lucro_total": lucro_total_carteira,
+        "mais_valias_realizadas": total_mais_valias_realizadas,
         "rentabilidade_pct": rentabilidade_total_pct,
         "total_dividendos": total_dividendos_carteira,
         "posicoes": linhas_resumo,
