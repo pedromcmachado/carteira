@@ -3,3 +3,4 @@ pandas
 yfinance
 supabase
 python-dotenv
+matplotlib

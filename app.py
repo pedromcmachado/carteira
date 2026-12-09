@@ -1,6 +1,7 @@
 from datetime import date
 import pandas as pd
 import streamlit as st
+import matplotlib.pyplot as plt
 
 from motor_carteira import (
     atualizar_transacao,
@@ -60,6 +61,68 @@ with tab_resumo:
     if resumo["posicoes"]:
         df_posicoes = pd.DataFrame(resumo["posicoes"])
         st.dataframe(df_posicoes, use_container_width=True, hide_index=True)
+
+        # Filtra posições com quantidade > 0 para os gráficos
+        df_ativas = df_posicoes[df_posicoes["Quantidade"] > 0].copy()
+
+        if not df_ativas.empty:
+            st.divider()
+            ativos = df_ativas["Ativo"].tolist()
+            valores_atuais = df_ativas["Valor atual (€)"].tolist()
+            custos_totais = df_ativas["Custo total (€)"].tolist()
+            lucros = df_ativas["Lucro/Prejuízo (€)"].tolist()
+
+            g1, g2 = st.columns(2)
+
+            # Gráfico 1 (estático): Valor atual por ativo
+            with g1:
+                st.markdown("**Valor atual por ativo (€)**")
+                fig1, ax1 = plt.subplots(figsize=(6, 3.6))
+                ax1.bar(ativos, valores_atuais, color="#2563EB")
+                ax1.set_ylabel("€")
+                ax1.tick_params(axis="x", rotation=25)
+                ax1.grid(axis="y", linestyle="--", alpha=0.4)
+                ax1.spines["top"].set_visible(False)
+                ax1.spines["right"].set_visible(False)
+                fig1.tight_layout()
+                st.pyplot(fig1)
+                plt.close(fig1)
+
+            # Gráfico 2 (estático): Custo total vs. Valor atual
+            with g2:
+                st.markdown("**Custo total vs. Valor atual (€)**")
+                x = range(len(ativos))
+                largura = 0.38
+
+                fig2, ax2 = plt.subplots(figsize=(6, 3.6))
+                ax2.bar([i - largura / 2 for i in x], custos_totais, width=largura, label="Custo total", color="#64748B")
+                ax2.bar([i + largura / 2 for i in x], valores_atuais, width=largura, label="Valor atual", color="#16A34A")
+                ax2.set_xticks(list(x))
+                ax2.set_xticklabels(ativos, rotation=25)
+                ax2.set_ylabel("€")
+                ax2.legend()
+                ax2.grid(axis="y", linestyle="--", alpha=0.4)
+                ax2.spines["top"].set_visible(False)
+                ax2.spines["right"].set_visible(False)
+                fig2.tight_layout()
+                st.pyplot(fig2)
+                plt.close(fig2)
+
+            # Gráfico 3 (estático): Lucro / Prejuízo por ativo
+            st.markdown("**Lucro / Prejuízo por ativo (€)**")
+            cores_lp = ["#16A34A" if v >= 0 else "#DC2626" for v in lucros]
+
+            fig3, ax3 = plt.subplots(figsize=(10, 3.4))
+            ax3.bar(ativos, lucros, color=cores_lp)
+            ax3.axhline(0, color="#334155", linewidth=1)
+            ax3.set_ylabel("€")
+            ax3.tick_params(axis="x", rotation=25)
+            ax3.grid(axis="y", linestyle="--", alpha=0.4)
+            ax3.spines["top"].set_visible(False)
+            ax3.spines["right"].set_visible(False)
+            fig3.tight_layout()
+            st.pyplot(fig3)
+            plt.close(fig3)
     else:
         st.info("Ainda não existem posições calculadas.")
 
