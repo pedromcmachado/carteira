@@ -1,7 +1,8 @@
 from datetime import date
+import hmac
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
-import matplotlib.pyplot as plt
 
 from motor_carteira import (
     atualizar_transacao,
@@ -11,11 +12,45 @@ from motor_carteira import (
     ler_transacoes,
     normalizar_moeda,
     obter_cliente_supabase,
+    obter_password_app,
 )
 
 
 st.set_page_config(page_title="Painel da Carteira de Investimentos", layout="wide")
 st.title("Painel da Carteira de Investimentos")
+
+
+# --- Proteção por palavra-passe ---
+password_correta = obter_password_app()
+
+if "autenticado" not in st.session_state:
+    st.session_state["autenticado"] = False
+
+if not password_correta:
+    st.warning(
+        "A proteção por palavra-passe está ativa no código, mas `APP_PASSWORD` ainda não foi configurada "
+        "nos Secrets do Streamlit Cloud nem no ficheiro `.env`."
+    )
+    st.stop()
+
+if not st.session_state["autenticado"]:
+    st.subheader("Acesso restrito")
+    with st.form("form_login"):
+        senha_inserida = st.text_input("Palavra-passe", type="password")
+        entrar = st.form_submit_button("Entrar")
+
+    if entrar:
+        if hmac.compare_digest(senha_inserida, password_correta):
+            st.session_state["autenticado"] = True
+            st.rerun()
+        else:
+            st.error("Palavra-passe incorreta.")
+    st.stop()
+
+with st.sidebar:
+    if st.button("Terminar sessão"):
+        st.session_state["autenticado"] = False
+        st.rerun()
 
 
 @st.cache_data(ttl=120)
@@ -46,12 +81,15 @@ col_m3.metric(
     f"{resumo['lucro_total']:+.2f} €",
     f"{resumo['rentabilidade_pct']:+.2f}%",
 )
-col_m4.metric("Mais-valias realizadas", f"{resumo['mais_valias_realizadas']:+.2f} €")
+col_m4.metric("Mais-valias realizadas", f"{resumo.get('mais_valias_realizadas', 0.0):+.2f} €")
 col_m5.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
 col_m6.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
+
+
 tab_resumo, tab_nova, tab_gerir = st.tabs(
     ["Posições", "Nova transação", "Editar / Apagar transações"]
 )
+
 
 # --- Separador 1: Posições atuais ---
 with tab_resumo:

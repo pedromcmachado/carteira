@@ -20,6 +20,12 @@ def obter_segredo(nome: str) -> str | None:
     return os.getenv(nome)
 
 
+def obter_password_app() -> str | None:
+    """Devolve a palavra-passe configurada em st.secrets ou no ambiente / .env."""
+    senha = obter_segredo("APP_PASSWORD")
+    return senha.strip() if senha else None
+
+
 def obter_cliente_supabase() -> Client:
     """Cria e devolve o cliente ligado ao Supabase."""
     url = obter_segredo("SUPABASE_URL")
