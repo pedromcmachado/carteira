@@ -2,6 +2,7 @@ from datetime import date
 import hmac
 import traceback
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -17,8 +18,50 @@ from motor_carteira import (
 )
 
 
-st.set_page_config(page_title="Painel da Carteira de Investimentos", layout="wide")
-st.title("Painel da Carteira de Investimentos")
+st.set_page_config(
+    page_title="Painel da Carteira de Investimentos",
+    page_icon="📈",
+    layout="wide",
+)
+
+# --- Estilo visual estilo Dashboard ---
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1.6rem;
+        padding-bottom: 2rem;
+    }
+    div[data-testid="stMetric"] {
+        background-color: rgba(148, 163, 184, 0.08);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 12px;
+        padding: 14px 16px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+    div[data-testid="stMetric"] label {
+        font-size: 0.82rem;
+        opacity: 0.8;
+    }
+    div[data-testid="stMetricValue"] {
+        font-size: 1.45rem;
+        font-weight: 700;
+    }
+    .dash-card-title {
+        font-size: 0.98rem;
+        font-weight: 600;
+        margin-bottom: 0.35rem;
+        letter-spacing: -0.01em;
+    }
+    .dash-card-sub {
+        font-size: 0.78rem;
+        opacity: 0.7;
+        margin-bottom: 0.6rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 ATIVAR_PASSWORD = False
 
@@ -38,6 +81,7 @@ if ATIVAR_PASSWORD:
         st.stop()
 
     if not st.session_state["autenticado"]:
+        st.title("Painel da Carteira de Investimentos")
         st.subheader("Acesso restrito")
         with st.form("form_login"):
             senha_inserida = st.text_input("Palavra-passe", type="password")
@@ -50,11 +94,6 @@ if ATIVAR_PASSWORD:
             else:
                 st.error("Palavra-passe incorreta.")
         st.stop()
-
-    with st.sidebar:
-        if st.button("Terminar sessão"):
-            st.session_state["autenticado"] = False
-            st.rerun()
 
 
 @st.cache_data(ttl=120)
@@ -73,97 +112,403 @@ except Exception as e:
     st.stop()
 
 
+# --- Barra lateral ---
+with st.sidebar:
+    st.markdown("### Controlo do Painel")
+    if st.button("🔄 Atualizar cotações agora", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+
+    st.divider()
+    posicoes_lista = resumo.get("posicoes", [])
+    ativas_qtd = sum(1 for p in posicoes_lista if p.get("Quantidade", 0) > 0)
+    st.metric("Ativos em carteira", ativas_qtd)
+    st.metric("Total de movimentos", len(transacoes))
+
+    if ATIVAR_PASSWORD:
+        st.divider()
+        if st.button("Terminar sessão", use_container_width=True):
+            st.session_state["autenticado"] = False
+            st.rerun()
+
+
+# --- Cabeçalho ---
+st.title("Painel da Carteira de Investimentos")
+st.caption("Visão consolidada em EUR • Cotações Yahoo Finance • Base de dados Supabase")
+
 for aviso in resumo.get("avisos", []):
     st.warning(aviso)
 
 
-# --- Métricas globais ---
+# --- Cartões de Métricas Globais ---
 col_m1, col_m2, col_m3, col_m4, col_m5, col_m6 = st.columns(6)
-col_m1.metric("Valor atual", f"{resumo['valor_atual']:.2f} €")
-col_m2.metric("Custo total", f"{resumo['custo_total']:.2f} €")
+col_m1.metric("Valor atual", f"{resumo['valor_atual']:,.2f} €".replace(",", " "))
+col_m2.metric("Custo total", f"{resumo['custo_total']:,.2f} €".replace(",", " "))
 col_m3.metric(
     "Lucro / Prejuízo",
-    f"{resumo['lucro_total']:+.2f} €",
+    f"{resumo['lucro_total']:+,.2f} €".replace(",", " "),
     f"{resumo['rentabilidade_pct']:+.2f}%",
 )
-col_m4.metric("Mais-valias realizadas", f"{resumo.get('mais_valias_realizadas', 0.0):+.2f} €")
-col_m5.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
+col_m4.metric("Mais-valias realizadas", f"{resumo.get('mais_valias_realizadas', 0.0):+,.2f} €".replace(",", " "))
+col_m5.metric("Dividendos", f"{resumo['total_dividendos']:,.2f} €".replace(",", " "))
 col_m6.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
 
+st.markdown("<div style='height: 0.6rem;'></div>", unsafe_allow_html=True)
 
 tab_resumo, tab_nova, tab_gerir, tab_importar = st.tabs(
-    ["Posições", "Nova transação", "Editar / Apagar transações", "Importar Excel"]
+    ["📊 Dashboard & Posições", "➕ Nova transação", "✏️ Editar / Apagar", "📥 Importar Excel"]
 )
 
 
-# --- Separador 1: Posições atuais ---
+# --- Funções auxiliares para gráficos estilo Dashboard ---
+PALETA_DASH = [
+    "#2563EB",  # Azul Royal
+    "#0D9488",  # Verde-azulado (Teal)
+    "#7C3AED",  # Roxo
+    "#D97706",  # Âmbar
+    "#0284C7",  # Azul Céu
+    "#DB2777",  # Rosa intenso
+    "#4F46E5",  # Índigo
+    "#059669",  # Esmeralda
+    "#EA580C",  # Laranja
+    "#64748B",  # Ardósia
+]
+
+
+def configurar_eixos_limpos(ax):
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color("#CBD5E1")
+    ax.spines["bottom"].set_color("#CBD5E1")
+    ax.tick_params(colors="#334155", labelsize=9)
+
+
+# --- Separador 1: Dashboard & Posições ---
 with tab_resumo:
-    st.subheader("Posições da carteira")
     if resumo["posicoes"]:
         df_posicoes = pd.DataFrame(resumo["posicoes"])
-        st.dataframe(df_posicoes, use_container_width=True, hide_index=True)
+        total_val_carteira = float(df_posicoes["Valor atual (€)"].sum())
 
-        # Filtra posições com quantidade > 0 para os gráficos
-        df_ativas = df_posicoes[df_posicoes["Quantidade"] > 0].copy()
+        if total_val_carteira > 0:
+            df_posicoes["Peso (%)"] = (df_posicoes["Valor atual (€)"] / total_val_carteira * 100).round(2)
+        else:
+            df_posicoes["Peso (%)"] = 0.0
 
+        df_ativas = (
+            df_posicoes[df_posicoes["Quantidade"] > 0]
+            .sort_values("Valor atual (€)", ascending=False)
+            .reset_index(drop=True)
+        )
+
+        # --- Secção de Gráficos Estilo Dashboard ---
         if not df_ativas.empty:
-            st.divider()
-            ativos = df_ativas["Ativo"].tolist()
-            valores_atuais = df_ativas["Valor atual (€)"].tolist()
-            custos_totais = df_ativas["Custo total (€)"].tolist()
-            lucros = df_ativas["Lucro/Prejuízo (€)"].tolist()
+            row1_col1, row1_col2 = st.columns([1.05, 1.35], gap="medium")
 
-            g1, g2 = st.columns(2)
+            # 1. Gráfico Donut: Alocação da Carteira
+            with row1_col1:
+                with st.container(border=True):
+                    st.markdown('<div class="dash-card-title">Alocação da Carteira</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="dash-card-sub">Distribuição percentual por ativo em carteira</div>', unsafe_allow_html=True)
 
-            # Gráfico 1 (estático): Valor atual por ativo
-            with g1:
-                st.markdown("**Valor atual por ativo (€)**")
-                fig1, ax1 = plt.subplots(figsize=(6, 3.6))
-                ax1.bar(ativos, valores_atuais, color="#2563EB")
-                ax1.set_ylabel("€")
-                ax1.tick_params(axis="x", rotation=25)
-                ax1.grid(axis="y", linestyle="--", alpha=0.4)
-                ax1.spines["top"].set_visible(False)
-                ax1.spines["right"].set_visible(False)
-                fig1.tight_layout()
-                st.pyplot(fig1)
-                plt.close(fig1)
+                    df_donut = df_ativas[df_ativas["Valor atual (€)"] > 0].copy()
+                    if not df_donut.empty:
+                        # Agrupa ativos muito pequenos (< 2.5%) em "Outros" se houver muitos ativos
+                        if len(df_donut) > 7:
+                            principais = df_donut[df_donut["Peso (%)"] >= 2.5].copy()
+                            outros = df_donut[df_donut["Peso (%)"] < 2.5]
+                            if not outros.empty:
+                                linha_outros = pd.DataFrame(
+                                    [
+                                        {
+                                            "Ativo": f"Outros ({len(outros)})",
+                                            "Valor atual (€)": outros["Valor atual (€)"].sum(),
+                                            "Peso (%)": outros["Peso (%)"].sum(),
+                                        }
+                                    ]
+                                )
+                                df_donut = pd.concat([principais, linha_outros], ignore_index=True)
 
-            # Gráfico 2 (estático): Custo total vs. Valor atual
-            with g2:
-                st.markdown("**Custo total vs. Valor atual (€)**")
-                x = range(len(ativos))
-                largura = 0.38
+                        labels_donut = df_donut["Ativo"].tolist()
+                        vals_donut = df_donut["Valor atual (€)"].tolist()
+                        pesos_donut = df_donut["Peso (%)"].tolist()
+                        cores_donut = [PALETA_DASH[i % len(PALETA_DASH)] for i in range(len(labels_donut))]
 
-                fig2, ax2 = plt.subplots(figsize=(6, 3.6))
-                ax2.bar([i - largura / 2 for i in x], custos_totais, width=largura, label="Custo total", color="#64748B")
-                ax2.bar([i + largura / 2 for i in x], valores_atuais, width=largura, label="Valor atual", color="#16A34A")
-                ax2.set_xticks(list(x))
-                ax2.set_xticklabels(ativos, rotation=25)
-                ax2.set_ylabel("€")
-                ax2.legend()
-                ax2.grid(axis="y", linestyle="--", alpha=0.4)
-                ax2.spines["top"].set_visible(False)
-                ax2.spines["right"].set_visible(False)
-                fig2.tight_layout()
-                st.pyplot(fig2)
-                plt.close(fig2)
+                        fig_donut, ax_donut = plt.subplots(figsize=(5.4, 3.8), dpi=130)
+                        fig_donut.patch.set_alpha(0.0)
+                        ax_donut.patch.set_alpha(0.0)
 
-            # Gráfico 3 (estático): Lucro / Prejuízo por ativo
-            st.markdown("**Lucro / Prejuízo por ativo (€)**")
-            cores_lp = ["#16A34A" if v >= 0 else "#DC2626" for v in lucros]
+                        wedges, _ = ax_donut.pie(
+                            vals_donut,
+                            startangle=90,
+                            counterclock=False,
+                            colors=cores_donut,
+                            wedgeprops={"width": 0.38, "edgecolor": "white", "linewidth": 2},
+                        )
 
-            fig3, ax3 = plt.subplots(figsize=(10, 3.4))
-            ax3.bar(ativos, lucros, color=cores_lp)
-            ax3.axhline(0, color="#334155", linewidth=1)
-            ax3.set_ylabel("€")
-            ax3.tick_params(axis="x", rotation=25)
-            ax3.grid(axis="y", linestyle="--", alpha=0.4)
-            ax3.spines["top"].set_visible(False)
-            ax3.spines["right"].set_visible(False)
-            fig3.tight_layout()
-            st.pyplot(fig3)
-            plt.close(fig3)
+                        # Texto central no Donut
+                        ax_donut.text(
+                            0,
+                            0.06,
+                            "TOTAL",
+                            ha="center",
+                            va="center",
+                            fontsize=8,
+                            fontweight="bold",
+                            color="#64748B",
+                        )
+                        ax_donut.text(
+                            0,
+                            -0.10,
+                            f"{total_val_carteira:,.0f} €".replace(",", " "),
+                            ha="center",
+                            va="center",
+                            fontsize=12.5,
+                            fontweight="bold",
+                            color="#0F172A",
+                        )
+
+                        legend_labels = [
+                            f"{lbl}  •  {peso:.1f}% ({val:,.0f} €)".replace(",", " ")
+                            for lbl, peso, val in zip(labels_donut, pesos_donut, vals_donut)
+                        ]
+                        ax_donut.legend(
+                            wedges,
+                            legend_labels,
+                            loc="center left",
+                            bbox_to_anchor=(0.92, 0.5),
+                            frameon=False,
+                            fontsize=8.3,
+                        )
+                        ax_donut.axis("equal")
+                        fig_donut.tight_layout()
+                        st.pyplot(fig_donut)
+                        plt.close(fig_donut)
+                    else:
+                        st.info("Sem valor atual positivo para desenhar alocação.")
+
+            # 2. Gráfico Barras Horizontais Agrupadas: Custo Total vs Valor Atual
+            with row1_col2:
+                with st.container(border=True):
+                    st.markdown('<div class="dash-card-title">Capital Investido vs. Valor Atual</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="dash-card-sub">Comparação direta por ativo (€)</div>', unsafe_allow_html=True)
+
+                    df_comp = df_ativas.iloc[::-1].copy()  # Maior no topo
+                    ativos_comp = df_comp["Ativo"].tolist()
+                    custos_comp = df_comp["Custo total (€)"].tolist()
+                    valores_comp = df_comp["Valor atual (€)"].tolist()
+
+                    y = np.arange(len(ativos_comp))
+                    altura = 0.36
+
+                    altura_fig = max(3.6, len(ativos_comp) * 0.52)
+                    fig_comp, ax_comp = plt.subplots(figsize=(6.4, altura_fig), dpi=130)
+                    fig_comp.patch.set_alpha(0.0)
+                    ax_comp.patch.set_alpha(0.0)
+
+                    bars_custo = ax_comp.barh(
+                        y - altura / 2,
+                        custos_comp,
+                        height=altura,
+                        label="Custo total",
+                        color="#94A3B8",
+                    )
+                    bars_valor = ax_comp.barh(
+                        y + altura / 2,
+                        valores_comp,
+                        height=altura,
+                        label="Valor atual",
+                        color="#2563EB",
+                    )
+
+                    max_x = max(max(custos_comp, default=0), max(valores_comp, default=0), 1)
+                    ax_comp.set_xlim(0, max_x * 1.22)
+
+                    for bar in bars_valor:
+                        w = bar.get_width()
+                        ax_comp.text(
+                            w + max_x * 0.018,
+                            bar.get_y() + bar.get_height() / 2,
+                            f"{w:,.0f} €".replace(",", " "),
+                            va="center",
+                            ha="left",
+                            fontsize=8,
+                            fontweight="bold",
+                            color="#1E3A8A",
+                        )
+
+                    ax_comp.set_yticks(y)
+                    ax_comp.set_yticklabels(ativos_comp, fontweight="bold")
+                    ax_comp.set_xlabel("Euros (€)", fontsize=8.5, color="#475569")
+                    ax_comp.grid(axis="x", linestyle="--", alpha=0.35, color="#CBD5E1")
+                    ax_comp.set_axisbelow(True)
+                    configurar_eixos_limpos(ax_comp)
+                    ax_comp.legend(loc="lower right", frameon=True, facecolor="white", edgecolor="#E2E8F0", fontsize=8.5)
+
+                    fig_comp.tight_layout()
+                    st.pyplot(fig_comp)
+                    plt.close(fig_comp)
+
+            # --- Linha 2 de Gráficos ---
+            row2_col1, row2_col2 = st.columns([1.45, 0.95], gap="medium")
+
+            # 3. Gráfico Divergente: Lucro / Prejuízo Latente por Ativo
+            with row2_col1:
+                with st.container(border=True):
+                    st.markdown('<div class="dash-card-title">Rentabilidade Latente por Ativo</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="dash-card-sub">Ganho ou perda não realizada (€ e %)</div>', unsafe_allow_html=True)
+
+                    df_lp = df_ativas.sort_values("Lucro/Prejuízo (€)", ascending=True).copy()
+                    ativos_lp = df_lp["Ativo"].tolist()
+                    lucros_lp = df_lp["Lucro/Prejuízo (€)"].tolist()
+                    rents_lp = df_lp["Rentabilidade (%)"].tolist()
+                    cores_lp = ["#10B981" if v >= 0 else "#EF4444" for v in lucros_lp]
+
+                    altura_lp = max(3.3, len(ativos_lp) * 0.46)
+                    fig_lp, ax_lp = plt.subplots(figsize=(6.8, altura_lp), dpi=130)
+                    fig_lp.patch.set_alpha(0.0)
+                    ax_lp.patch.set_alpha(0.0)
+
+                    bars_lp = ax_lp.barh(ativos_lp, lucros_lp, height=0.56, color=cores_lp)
+                    ax_lp.axvline(0, color="#475569", linewidth=1)
+
+                    min_v = min(min(lucros_lp, default=0), 0)
+                    max_v = max(max(lucros_lp, default=0), 0)
+                    span = max(max_v - min_v, 10)
+                    ax_lp.set_xlim(min_v - span * 0.25, max_v + span * 0.30)
+
+                    for bar, val, pct in zip(bars_lp, lucros_lp, rents_lp):
+                        desloc = span * 0.02
+                        if val >= 0:
+                            x_txt = val + desloc
+                            alinhamento = "left"
+                            cor_txt = "#065F46"
+                        else:
+                            x_txt = val - desloc
+                            alinhamento = "right"
+                            cor_txt = "#991B1B"
+
+                        ax_lp.text(
+                            x_txt,
+                            bar.get_y() + bar.get_height() / 2,
+                            f"{val:+,.2f} € ({pct:+.1f}%)".replace(",", " "),
+                            va="center",
+                            ha=alinhamento,
+                            fontsize=8,
+                            fontweight="bold",
+                            color=cor_txt,
+                        )
+
+                    ax_lp.set_xlabel("Lucro / Prejuízo (€)", fontsize=8.5, color="#475569")
+                    ax_lp.grid(axis="x", linestyle="--", alpha=0.35, color="#CBD5E1")
+                    ax_lp.set_axisbelow(True)
+                    configurar_eixos_limpos(ax_lp)
+
+                    fig_lp.tight_layout()
+                    st.pyplot(fig_lp)
+                    plt.close(fig_lp)
+
+            # 4. Gráfico Exposição Cambial (EUR vs USD)
+            with row2_col2:
+                with st.container(border=True):
+                    st.markdown('<div class="dash-card-title">Exposição por Moeda</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="dash-card-sub">Valor atual segundo a moeda de cotação</div>', unsafe_allow_html=True)
+
+                    df_moeda = (
+                        df_ativas.groupby("Moeda mercado", as_index=False)["Valor atual (€)"]
+                        .sum()
+                        .sort_values("Valor atual (€)", ascending=False)
+                    )
+                    df_moeda = df_moeda[df_moeda["Valor atual (€)"] > 0]
+
+                    if not df_moeda.empty:
+                        moedas_lbl = df_moeda["Moeda mercado"].tolist()
+                        moedas_val = df_moeda["Valor atual (€)"].tolist()
+                        tot_m = sum(moedas_val)
+                        cores_m = ["#2563EB" if m == "EUR" else "#0D9488" if m == "USD" else "#94A3B8" for m in moedas_lbl]
+
+                        fig_m, ax_m = plt.subplots(figsize=(4.4, 3.4), dpi=130)
+                        fig_m.patch.set_alpha(0.0)
+                        ax_m.patch.set_alpha(0.0)
+
+                        wedges_m, _ = ax_m.pie(
+                            moedas_val,
+                            startangle=90,
+                            counterclock=False,
+                            colors=cores_m,
+                            wedgeprops={"width": 0.40, "edgecolor": "white", "linewidth": 2},
+                        )
+
+                        ax_m.text(0, 0, "MOEDA", ha="center", va="center", fontsize=8.5, fontweight="bold", color="#64748B")
+
+                        leg_m = [
+                            f"{m}: {v / tot_m * 100:.1f}% ({v:,.0f} €)".replace(",", " ")
+                            for m, v in zip(moedas_lbl, moedas_val)
+                        ]
+                        ax_m.legend(
+                            wedges_m,
+                            leg_m,
+                            loc="upper center",
+                            bbox_to_anchor=(0.5, -0.02),
+                            frameon=False,
+                            fontsize=8.5,
+                        )
+                        ax_m.axis("equal")
+                        fig_m.tight_layout()
+                        st.pyplot(fig_m)
+                        plt.close(fig_m)
+                    else:
+                        st.info("Sem exposição cambial calculada.")
+
+        st.divider()
+
+        # --- Tabela detalhada de Posições ---
+        cab_tab1, cab_tab2 = st.columns([3, 1])
+        with cab_tab1:
+            st.subheader("Detalhe por ativo")
+        with cab_tab2:
+            mostrar_fechadas = st.toggle("Mostrar posições fechadas (qtd = 0)", value=False)
+
+        df_tabela = df_posicoes if mostrar_fechadas else df_ativas
+        df_tabela = df_tabela.sort_values("Valor atual (€)", ascending=False).reset_index(drop=True)
+
+        colunas_ordenadas = [
+            "Ativo",
+            "Peso (%)",
+            "Moeda mercado",
+            "Quantidade",
+            "Preço médio (€)",
+            "Preço atual (€)",
+            "Custo total (€)",
+            "Valor atual (€)",
+            "Lucro/Prejuízo (€)",
+            "Rentabilidade (%)",
+            "Mais-valias realizadas (€)",
+            "Dividendos (€)",
+        ]
+        colunas_existentes = [c for c in colunas_ordenadas if c in df_tabela.columns]
+
+        st.dataframe(
+            df_tabela[colunas_existentes],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Peso (%)": st.column_config.ProgressColumn(
+                    "Peso (%)",
+                    format="%.1f%%",
+                    min_value=0,
+                    max_value=100,
+                ),
+                "Quantidade": st.column_config.NumberColumn("Quantidade", format="%.4f"),
+                "Preço médio (€)": st.column_config.NumberColumn("Preço médio", format="%.2f €"),
+                "Preço atual (€)": st.column_config.NumberColumn("Preço atual", format="%.2f €"),
+                "Custo total (€)": st.column_config.NumberColumn("Custo total", format="%.2f €"),
+                "Valor atual (€)": st.column_config.NumberColumn("Valor atual", format="%.2f €"),
+                "Lucro/Prejuízo (€)": st.column_config.NumberColumn("Lucro/Prejuízo", format="%+.2f €"),
+                "Rentabilidade (%)": st.column_config.NumberColumn("Rentab.", format="%+.2f%%"),
+                "Mais-valias realizadas (€)": st.column_config.NumberColumn("MV Realizadas", format="%+.2f €"),
+                "Dividendos (€)": st.column_config.NumberColumn("Dividendos", format="%.2f €"),
+            },
+        )
     else:
         st.info("Ainda não existem posições calculadas.")
 
@@ -177,20 +522,20 @@ with tab_nova:
             data_mov = st.date_input("Data", value=date.today())
             tipo_mov = st.selectbox("Tipo", ["Compra", "Venda", "Dividendo", "Comissão"])
         with c2:
-            ticker_mov = st.text_input("Ticker", placeholder="Ex.: VWCE.DE, EDP.LS, AAPL").strip().upper()
+            ticker_mov = st.text_input("Ticker", placeholder="Ex.: IWDA.AS, EDP.LS, AAPL").strip().upper()
             moeda_mov = st.selectbox("Moeda", ["EUR", "USD"])
         with c3:
             qtd_mov = st.number_input("Quantidade", min_value=0.0, step=0.01, format="%.6f")
             preco_mov = st.number_input("Preco", min_value=0.0, step=0.01, format="%.4f")
 
         comissao_mov = st.number_input("Comissao", min_value=0.0, step=0.01, format="%.2f")
-        guardar = st.form_submit_button("Guardar no Supabase")
+        guardar = st.form_submit_button("Guardar no Supabase", type="primary")
 
     if guardar:
         if not ticker_mov:
             st.warning("Preenche o campo Ticker antes de guardar.")
-        elif tipo_mov in ["Compra", "Venda"] and (qtd_mov <= 0 or preco_mov <= 0):
-            st.warning("Para Compra ou Venda, Quantidade e Preco devem ser maiores que zero.")
+        elif tipo_mov in ["Compra", "Venda"] and (qtd_mov <= 0 or preco_mov < 0):
+            st.warning("Para Compra ou Venda, Quantidade deve ser maior que zero e Preco não pode ser negativo.")
         elif tipo_mov == "Dividendo" and qtd_mov * preco_mov <= 0:
             st.warning("Para Dividendo, indica Quantidade e Preco maiores que zero.")
         elif tipo_mov == "Comissão" and comissao_mov <= 0:
@@ -223,7 +568,7 @@ with tab_gerir:
     if not transacoes:
         st.info("Não existem transações na tabela.")
     else:
-        df_hist = pd.DataFrame(transacoes)
+        df_hist = pd.DataFrame(transacoes).sort_values(["Data", "id"], ascending=[False, False]).reset_index(drop=True)
 
         tickers_disponiveis = sorted(
             {str(t.get("Ticker", "")).strip().upper() for t in transacoes if t.get("Ticker")}
@@ -269,7 +614,7 @@ with tab_gerir:
                 df_filtrado["Moeda"].apply(normalizar_moeda).isin(filtro_moedas)
             ]
 
-        st.caption(f"A mostrar {len(df_filtrado)} de {len(df_hist)} transações.")
+        st.caption(f"A mostrar {len(df_filtrado)} de {len(df_hist)} transações (mais recentes primeiro).")
         st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
 
         st.divider()
@@ -281,7 +626,7 @@ with tab_gerir:
         )
 
         origem_edicao = (
-            df_filtrado.to_dict(orient="records") if usar_apenas_filtradas else transacoes
+            df_filtrado.to_dict(orient="records") if usar_apenas_filtradas else df_hist.to_dict(orient="records")
         )
         opcoes_ids = [t["id"] for t in origem_edicao if "id" in t]
         mapa_transacoes = {t["id"]: t for t in transacoes if "id" in t}
@@ -345,7 +690,7 @@ with tab_gerir:
                 )
 
                 b_col1, b_col2 = st.columns(2)
-                atualizar_btn = b_col1.form_submit_button("Guardar alterações")
+                atualizar_btn = b_col1.form_submit_button("Guardar alterações", type="primary")
                 apagar_btn = b_col2.form_submit_button("Apagar transação")
 
             if atualizar_btn:
