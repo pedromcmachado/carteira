@@ -1,5 +1,6 @@
 from datetime import date
 import hmac
+import traceback
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
@@ -19,38 +20,41 @@ from motor_carteira import (
 st.set_page_config(page_title="Painel da Carteira de Investimentos", layout="wide")
 st.title("Painel da Carteira de Investimentos")
 
+ATIVAR_PASSWORD = False
+
 
 # --- Proteção por palavra-passe ---
-password_correta = obter_password_app()
+if ATIVAR_PASSWORD:
+    password_correta = obter_password_app()
 
-if "autenticado" not in st.session_state:
-    st.session_state["autenticado"] = False
-
-if not password_correta:
-    st.warning(
-        "A proteção por palavra-passe está ativa no código, mas `APP_PASSWORD` ainda não foi configurada "
-        "nos Secrets do Streamlit Cloud nem no ficheiro `.env`."
-    )
-    st.stop()
-
-if not st.session_state["autenticado"]:
-    st.subheader("Acesso restrito")
-    with st.form("form_login"):
-        senha_inserida = st.text_input("Palavra-passe", type="password")
-        entrar = st.form_submit_button("Entrar")
-
-    if entrar:
-        if hmac.compare_digest(senha_inserida, password_correta):
-            st.session_state["autenticado"] = True
-            st.rerun()
-        else:
-            st.error("Palavra-passe incorreta.")
-    st.stop()
-
-with st.sidebar:
-    if st.button("Terminar sessão"):
+    if "autenticado" not in st.session_state:
         st.session_state["autenticado"] = False
-        st.rerun()
+
+    if not password_correta:
+        st.warning(
+            "A proteção por palavra-passe está ativa no código, mas `APP_PASSWORD` ainda não foi configurada "
+            "nos Secrets do Streamlit Cloud nem no ficheiro `.env`."
+        )
+        st.stop()
+
+    if not st.session_state["autenticado"]:
+        st.subheader("Acesso restrito")
+        with st.form("form_login"):
+            senha_inserida = st.text_input("Palavra-passe", type="password")
+            entrar = st.form_submit_button("Entrar")
+
+        if entrar:
+            if hmac.compare_digest(senha_inserida, password_correta):
+                st.session_state["autenticado"] = True
+                st.rerun()
+            else:
+                st.error("Palavra-passe incorreta.")
+        st.stop()
+
+    with st.sidebar:
+        if st.button("Terminar sessão"):
+            st.session_state["autenticado"] = False
+            st.rerun()
 
 
 @st.cache_data(ttl=120)
@@ -65,6 +69,7 @@ try:
     transacoes, resumo = carregar_dados_carteira()
 except Exception as e:
     st.error(f"Ocorreu um problema ao carregar os dados: {e}")
+    st.code(traceback.format_exc())
     st.stop()
 
 
@@ -86,8 +91,8 @@ col_m5.metric("Dividendos", f"{resumo['total_dividendos']:.2f} €")
 col_m6.metric("Taxa EUR/USD", f"{resumo['taxa_eur_usd']:.4f}")
 
 
-tab_resumo, tab_nova, tab_gerir = st.tabs(
-    ["Posições", "Nova transação", "Editar / Apagar transações"]
+tab_resumo, tab_nova, tab_gerir, tab_importar = st.tabs(
+    ["Posições", "Nova transação", "Editar / Apagar transações", "Importar Excel"]
 )
 
 
@@ -377,3 +382,77 @@ with tab_gerir:
                     st.rerun()
                 except Exception as e:
                     st.error(f"Erro ao apagar transação: {e}")
+
+
+# --- Separador 4: Importar transações de Excel ---
+with tab_importar:
+    st.subheader("Importar transações de ficheiro Excel (.xlsx)")
+    st.markdown(
+        "Colunas esperadas: **`Data`**, **`Ticker`**, **`Tipo`** (`Compra`, `Venda`, `Dividendo`, `Comissão`), "
+        "**`Quantidade`**, **`Comissao`**, **`Preco`**, **`Moeda`** (`EUR` ou `USD`)."
+    )
+
+    ficheiro_upload = st.file_uploader(
+        "Escolhe o ficheiro Excel",
+        type=["xlsx", "xls", "csv"],
+    )
+
+    if ficheiro_upload is not None:
+        try:
+            if ficheiro_upload.name.lower().endswith(".csv"):
+                df_imp = pd.read_csv(ficheiro_upload)
+            else:
+                df_imp = pd.read_excel(ficheiro_upload)
+
+            df_imp.columns = [str(c).strip() for c in df_imp.columns]
+
+            colunas_obrigatorias = ["Data", "Ticker", "Tipo", "Quantidade", "Comissao", "Preco", "Moeda"]
+            em_falta = [c for c in colunas_obrigatorias if c not in df_imp.columns]
+
+            if em_falta:
+                st.error(f"Faltam estas colunas no ficheiro: {', '.join(em_falta)}")
+            else:
+                df_limpo = df_imp[colunas_obrigatorias].copy()
+                df_limpo["Data"] = pd.to_datetime(df_limpo["Data"], errors="coerce").dt.strftime("%Y-%m-%d")
+                df_limpo["Ticker"] = df_limpo["Ticker"].astype(str).str.strip().str.upper()
+                df_limpo["Tipo"] = df_limpo["Tipo"].astype(str).str.strip()
+                df_limpo["Moeda"] = df_limpo["Moeda"].apply(normalizar_moeda)
+
+                for col_num in ["Quantidade", "Comissao", "Preco"]:
+                    if df_limpo[col_num].dtype == object:
+                        df_limpo[col_num] = (
+                            df_limpo[col_num]
+                            .astype(str)
+                            .str.replace("€", "", regex=False)
+                            .str.replace("$", "", regex=False)
+                            .str.replace(" ", "", regex=False)
+                            .str.replace(",", ".", regex=False)
+                        )
+                    df_limpo[col_num] = pd.to_numeric(df_limpo[col_num], errors="coerce").fillna(0.0)
+
+                df_limpo = df_limpo[
+                    df_limpo["Data"].notna()
+                    & (df_limpo["Ticker"] != "")
+                    & (df_limpo["Ticker"] != "NAN")
+                ].reset_index(drop=True)
+
+                st.caption(f"Linhas válidas prontas a importar: {len(df_limpo)}")
+                st.dataframe(df_limpo, use_container_width=True, hide_index=True)
+
+                if st.button("Importar todas para o Supabase", type="primary"):
+                    if df_limpo.empty:
+                        st.warning("Não existem linhas válidas para importar.")
+                    else:
+                        try:
+                            supabase = obter_cliente_supabase()
+                            registos = df_limpo.to_dict(orient="records")
+                            for reg in registos:
+                                inserir_transacao(supabase, reg)
+                            st.cache_data.clear()
+                            st.success(f"{len(registos)} transações importadas com sucesso para o Supabase!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro durante a importação: {e}")
+
+        except Exception as e:
+            st.error(f"Não foi possível ler o ficheiro: {e}")

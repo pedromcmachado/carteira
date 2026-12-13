@@ -4,3 +4,4 @@ yfinance
 supabase
 python-dotenv
 matplotlib
+openpyxl

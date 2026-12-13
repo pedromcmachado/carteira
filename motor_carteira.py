@@ -95,9 +95,12 @@ def eliminar_transacao(supabase: Client, transacao_id: int, tabela: str = TABELA
 def obter_taxa_eur_usd() -> float:
     """Devolve quantos USD equivalem a 1 EUR usando o par EURUSD=X."""
     dados = yf.Ticker("EURUSD=X").history(period="5d")
-    if dados.empty:
+    if dados is None or dados.empty or "Close" not in dados:
         raise ValueError("Não foi possível obter a taxa de câmbio EUR/USD.")
-    return float(dados["Close"].dropna().iloc[-1])
+    fechos = dados["Close"].dropna()
+    if fechos.empty:
+        raise ValueError("Sem cotações válidas para a taxa EUR/USD.")
+    return float(fechos.iloc[-1])
 
 
 def para_eur(valor: float, moeda: str, taxa_eur_usd: float) -> float:
@@ -111,17 +114,30 @@ def obter_preco_e_moeda(ticker: str, taxa_eur_usd: float) -> tuple[float, str]:
 
     moeda = "EUR"
     try:
-        info_moeda = ativo_yf.fast_info.get("currency")
-        if info_moeda:
-            moeda = str(info_moeda).upper()
+        fast_info = getattr(ativo_yf, "fast_info", None)
+        if fast_info is not None:
+            info_moeda = None
+            if isinstance(fast_info, dict):
+                info_moeda = fast_info.get("currency")
+            else:
+                try:
+                    info_moeda = fast_info["currency"]
+                except Exception:
+                    info_moeda = getattr(fast_info, "currency", None)
+            if info_moeda:
+                moeda = str(info_moeda).upper()
     except Exception:
         pass
 
     historico = ativo_yf.history(period="5d")
-    if historico.empty:
+    if historico is None or historico.empty or "Close" not in historico:
         raise ValueError(f"Não foi possível obter cotação para {ticker}.")
 
-    preco_original = float(historico["Close"].dropna().iloc[-1])
+    fechos = historico["Close"].dropna()
+    if fechos.empty:
+        raise ValueError(f"Sem preços de fecho válidos para {ticker}.")
+
+    preco_original = float(fechos.iloc[-1])
     preco_eur = (preco_original / taxa_eur_usd) if moeda == "USD" else preco_original
     return preco_eur, moeda
 
@@ -199,7 +215,12 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
         mv_realizadas = dados["mais_valias_realizadas"]
         preco_medio = (custo / qtd_atual) if qtd_atual > 0 else 0.0
 
-        preco_atual_eur, moeda_mercado = obter_preco_e_moeda(ticker, taxa_eur_usd)
+        try:
+            preco_atual_eur, moeda_mercado = obter_preco_e_moeda(ticker, taxa_eur_usd)
+        except Exception as erro_cotacao:
+            avisos.append(f"Sem cotação atual para {ticker} ({erro_cotacao}). Valor atual assumido como 0,00 €.")
+            preco_atual_eur, moeda_mercado = 0.0, "N/D"
+
         valor_posicao_eur = qtd_atual * preco_atual_eur
         mais_valia_latente = valor_posicao_eur - custo
         rentabilidade_pct = (mais_valia_latente / custo * 100) if custo > 0 else 0.0
