@@ -162,16 +162,16 @@ tab_resumo, tab_nova, tab_gerir, tab_importar = st.tabs(
 
 # --- Funções auxiliares para gráficos estilo Dashboard ---
 PALETA_DASH = [
-    "#2563EB",  # Azul Royal
-    "#0D9488",  # Verde-azulado (Teal)
-    "#7C3AED",  # Roxo
-    "#D97706",  # Âmbar
-    "#0284C7",  # Azul Céu
-    "#DB2777",  # Rosa intenso
-    "#4F46E5",  # Índigo
-    "#059669",  # Esmeralda
-    "#EA580C",  # Laranja
-    "#64748B",  # Ardósia
+    "#2563EB",
+    "#0D9488",
+    "#7C3AED",
+    "#D97706",
+    "#0284C7",
+    "#DB2777",
+    "#4F46E5",
+    "#059669",
+    "#EA580C",
+    "#64748B",
 ]
 
 
@@ -200,11 +200,9 @@ with tab_resumo:
             .reset_index(drop=True)
         )
 
-        # --- Secção de Gráficos Estilo Dashboard ---
         if not df_ativas.empty:
             row1_col1, row1_col2 = st.columns([1.05, 1.35], gap="medium")
 
-            # 1. Gráfico Donut: Alocação da Carteira
             with row1_col1:
                 with st.container(border=True):
                     st.markdown('<div class="dash-card-title">Alocação da Carteira</div>', unsafe_allow_html=True)
@@ -212,7 +210,6 @@ with tab_resumo:
 
                     df_donut = df_ativas[df_ativas["Valor atual (€)"] > 0].copy()
                     if not df_donut.empty:
-                        # Agrupa ativos muito pequenos (< 2.5%) em "Outros" se houver muitos ativos
                         if len(df_donut) > 7:
                             principais = df_donut[df_donut["Peso (%)"] >= 2.5].copy()
                             outros = df_donut[df_donut["Peso (%)"] < 2.5]
@@ -245,7 +242,6 @@ with tab_resumo:
                             wedgeprops={"width": 0.38, "edgecolor": "white", "linewidth": 2},
                         )
 
-                        # Texto central no Donut
                         ax_donut.text(
                             0,
                             0.06,
@@ -286,13 +282,12 @@ with tab_resumo:
                     else:
                         st.info("Sem valor atual positivo para desenhar alocação.")
 
-            # 2. Gráfico Barras Horizontais Agrupadas: Custo Total vs Valor Atual
             with row1_col2:
                 with st.container(border=True):
                     st.markdown('<div class="dash-card-title">Capital Investido vs. Valor Atual</div>', unsafe_allow_html=True)
                     st.markdown('<div class="dash-card-sub">Comparação direta por ativo (€)</div>', unsafe_allow_html=True)
 
-                    df_comp = df_ativas.iloc[::-1].copy()  # Maior no topo
+                    df_comp = df_ativas.iloc[::-1].copy()
                     ativos_comp = df_comp["Ativo"].tolist()
                     custos_comp = df_comp["Custo total (€)"].tolist()
                     valores_comp = df_comp["Valor atual (€)"].tolist()
@@ -305,7 +300,7 @@ with tab_resumo:
                     fig_comp.patch.set_alpha(0.0)
                     ax_comp.patch.set_alpha(0.0)
 
-                    bars_custo = ax_comp.barh(
+                    ax_comp.barh(
                         y - altura / 2,
                         custos_comp,
                         height=altura,
@@ -348,10 +343,8 @@ with tab_resumo:
                     st.pyplot(fig_comp)
                     plt.close(fig_comp)
 
-            # --- Linha 2 de Gráficos ---
             row2_col1, row2_col2 = st.columns([1.45, 0.95], gap="medium")
 
-            # 3. Gráfico Divergente: Lucro / Prejuízo Latente por Ativo
             with row2_col1:
                 with st.container(border=True):
                     st.markdown('<div class="dash-card-title">Rentabilidade Latente por Ativo</div>', unsafe_allow_html=True)
@@ -407,7 +400,6 @@ with tab_resumo:
                     st.pyplot(fig_lp)
                     plt.close(fig_lp)
 
-            # 4. Gráfico Exposição Cambial (EUR vs USD)
             with row2_col2:
                 with st.container(border=True):
                     st.markdown('<div class="dash-card-title">Exposição por Moeda</div>', unsafe_allow_html=True)
@@ -461,7 +453,6 @@ with tab_resumo:
 
         st.divider()
 
-        # --- Tabela detalhada de Posições ---
         cab_tab1, cab_tab2 = st.columns([3, 1])
         with cab_tab1:
             st.subheader("Detalhe por ativo")
@@ -562,9 +553,9 @@ with tab_nova:
                 st.error(f"Erro ao guardar no Supabase: {e}")
 
 
-# --- Separador 3: Histórico, editar e apagar ---
+# --- Separador 3: Histórico, edição e eliminação linha a linha ---
 with tab_gerir:
-    st.subheader("Histórico de transações")
+    st.subheader("Histórico de transações (edição e eliminação linha a linha)")
     if not transacoes:
         st.info("Não existem transações na tabela.")
     else:
@@ -614,119 +605,119 @@ with tab_gerir:
                 df_filtrado["Moeda"].apply(normalizar_moeda).isin(filtro_moedas)
             ]
 
-        st.caption(f"A mostrar {len(df_filtrado)} de {len(df_hist)} transações (mais recentes primeiro).")
-        st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
+        df_filtrado = df_filtrado.reset_index(drop=True)
+        df_filtrado["Data"] = pd.to_datetime(df_filtrado["Data"], errors="coerce").dt.date
+        df_filtrado["Ticker"] = df_filtrado["Ticker"].astype(str).str.strip().str.upper()
+        df_filtrado["Tipo"] = df_filtrado["Tipo"].astype(str).str.strip()
+        df_filtrado["Moeda"] = df_filtrado["Moeda"].apply(normalizar_moeda)
+        for col_n in ["Quantidade", "Comissao", "Preco"]:
+            df_filtrado[col_n] = pd.to_numeric(df_filtrado[col_n], errors="coerce").fillna(0.0)
 
-        st.divider()
-        st.subheader("Editar ou apagar uma transação")
+        df_editor_base = df_filtrado.copy()
+        df_editor_base["Apagar"] = False
 
-        usar_apenas_filtradas = st.checkbox(
-            "Limitar seleção de ID às transações filtradas",
-            value=True,
+        cols_editor = ["Apagar", "id", "Data", "Ticker", "Tipo", "Quantidade", "Comissao", "Preco", "Moeda"]
+        cols_editor = [c for c in cols_editor if c in df_editor_base.columns]
+
+        st.caption(
+            f"A mostrar {len(df_filtrado)} de {len(df_hist)} transações (mais recentes primeiro). "
+            "Edita diretamente nas células ou marca 'Apagar' na linha e clica em guardar."
         )
 
-        origem_edicao = (
-            df_filtrado.to_dict(orient="records") if usar_apenas_filtradas else df_hist.to_dict(orient="records")
-        )
-        opcoes_ids = [t["id"] for t in origem_edicao if "id" in t]
-        mapa_transacoes = {t["id"]: t for t in transacoes if "id" in t}
-
-        if not opcoes_ids:
-            st.info("Nenhuma transação corresponde aos filtros atuais para editar ou apagar.")
-        else:
-            id_escolhido = st.selectbox(
-                "Seleciona o ID da transação",
-                options=opcoes_ids,
-                format_func=lambda tid: (
-                    f"#{tid} | {mapa_transacoes[tid].get('Data')} | "
-                    f"{mapa_transacoes[tid].get('Ticker')} | {mapa_transacoes[tid].get('Tipo')} | "
-                    f"{normalizar_moeda(mapa_transacoes[tid].get('Moeda'))}"
+        df_editado = st.data_editor(
+            df_editor_base[cols_editor],
+            use_container_width=True,
+            hide_index=True,
+            num_rows="fixed",
+            key="editor_transacoes_linha",
+            column_config={
+                "Apagar": st.column_config.CheckboxColumn("Apagar", default=False),
+                "id": st.column_config.NumberColumn("id", disabled=True, format="%d"),
+                "Data": st.column_config.DateColumn("Data", format="YYYY-MM-DD", required=True),
+                "Ticker": st.column_config.TextColumn("Ticker", required=True),
+                "Tipo": st.column_config.SelectboxColumn(
+                    "Tipo",
+                    options=["Compra", "Venda", "Dividendo", "Comissão"],
+                    required=True,
                 ),
-            )
+                "Quantidade": st.column_config.NumberColumn("Quantidade", min_value=0.0, format="%.6f"),
+                "Comissao": st.column_config.NumberColumn("Comissao", min_value=0.0, format="%.2f"),
+                "Preco": st.column_config.NumberColumn("Preco", min_value=0.0, format="%.4f"),
+                "Moeda": st.column_config.SelectboxColumn("Moeda", options=["EUR", "USD"], required=True),
+            },
+        )
 
-            atual = mapa_transacoes[id_escolhido]
-            data_atual = pd.to_datetime(atual["Data"]).date() if atual.get("Data") else date.today()
-            tipos_opcoes = ["Compra", "Venda", "Dividendo", "Comissão"]
-            idx_tipo = tipos_opcoes.index(atual["Tipo"]) if atual.get("Tipo") in tipos_opcoes else 0
-            moedas_opcoes = ["EUR", "USD"]
-            moeda_atual = normalizar_moeda(atual.get("Moeda"))
-            idx_moeda = moedas_opcoes.index(moeda_atual)
+        if st.button("Guardar alterações da tabela", type="primary"):
+            try:
+                supabase = obter_cliente_supabase()
+                originais_por_id = {
+                    int(row["id"]): row for _, row in df_filtrado.iterrows() if pd.notna(row.get("id"))
+                }
 
-            with st.form("form_editar_transacao"):
-                e1, e2, e3 = st.columns(3)
-                with e1:
-                    edit_data = st.date_input("Data", value=data_atual, key="edit_data")
-                    edit_tipo = st.selectbox("Tipo", tipos_opcoes, index=idx_tipo, key="edit_tipo")
-                with e2:
-                    edit_ticker = st.text_input(
-                        "Ticker", value=str(atual.get("Ticker", "")), key="edit_ticker"
-                    ).strip().upper()
-                    edit_moeda = st.selectbox("Moeda", moedas_opcoes, index=idx_moeda, key="edit_moeda")
-                with e3:
-                    edit_qtd = st.number_input(
-                        "Quantidade",
-                        min_value=0.0,
-                        value=float(atual.get("Quantidade") or 0.0),
-                        step=0.01,
-                        format="%.6f",
-                        key="edit_qtd",
+                apagados = 0
+                atualizados = 0
+
+                for _, row in df_editado.iterrows():
+                    if pd.isna(row.get("id")):
+                        continue
+                    tid = int(row["id"])
+                    orig = originais_por_id.get(tid)
+                    if orig is None:
+                        continue
+
+                    if bool(row.get("Apagar", False)):
+                        eliminar_transacao(supabase, tid)
+                        apagados += 1
+                        continue
+
+                    novo_ticker = str(row.get("Ticker") or "").strip().upper()
+                    if not novo_ticker:
+                        st.warning(f"Linha #{tid} ignorada: o campo Ticker não pode ficar vazio.")
+                        continue
+
+                    nova_data = pd.to_datetime(row.get("Data")).date() if pd.notna(row.get("Data")) else orig["Data"]
+                    novo_tipo = str(row.get("Tipo") or "").strip()
+                    nova_moeda = normalizar_moeda(row.get("Moeda"))
+                    nova_qtd = float(row.get("Quantidade") or 0.0)
+                    nova_com = float(row.get("Comissao") or 0.0)
+                    novo_preco = float(row.get("Preco") or 0.0)
+
+                    alterou = (
+                        str(nova_data) != str(orig["Data"])
+                        or novo_ticker != str(orig["Ticker"]).strip().upper()
+                        or novo_tipo != str(orig["Tipo"]).strip()
+                        or nova_moeda != normalizar_moeda(orig["Moeda"])
+                        or abs(nova_qtd - float(orig["Quantidade"])) > 1e-12
+                        or abs(nova_com - float(orig["Comissao"])) > 1e-12
+                        or abs(novo_preco - float(orig["Preco"])) > 1e-12
                     )
-                    edit_preco = st.number_input(
-                        "Preco",
-                        min_value=0.0,
-                        value=float(atual.get("Preco") or 0.0),
-                        step=0.01,
-                        format="%.4f",
-                        key="edit_preco",
-                    )
 
-                edit_comissao = st.number_input(
-                    "Comissao",
-                    min_value=0.0,
-                    value=float(atual.get("Comissao") or 0.0),
-                    step=0.01,
-                    format="%.2f",
-                    key="edit_comissao",
-                )
-
-                b_col1, b_col2 = st.columns(2)
-                atualizar_btn = b_col1.form_submit_button("Guardar alterações", type="primary")
-                apagar_btn = b_col2.form_submit_button("Apagar transação")
-
-            if atualizar_btn:
-                if not edit_ticker:
-                    st.warning("O campo Ticker não pode ficar vazio.")
-                else:
-                    try:
-                        supabase = obter_cliente_supabase()
+                    if alterou:
                         atualizar_transacao(
                             supabase,
-                            id_escolhido,
+                            tid,
                             {
-                                "Data": edit_data,
-                                "Ticker": edit_ticker,
-                                "Tipo": edit_tipo,
-                                "Quantidade": edit_qtd,
-                                "Comissao": edit_comissao,
-                                "Preco": edit_preco,
-                                "Moeda": edit_moeda,
+                                "Data": nova_data,
+                                "Ticker": novo_ticker,
+                                "Tipo": novo_tipo,
+                                "Quantidade": nova_qtd,
+                                "Comissao": nova_com,
+                                "Preco": novo_preco,
+                                "Moeda": nova_moeda,
                             },
                         )
-                        st.cache_data.clear()
-                        st.success(f"Transação #{id_escolhido} atualizada!")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro ao atualizar transação: {e}")
+                        atualizados += 1
 
-            if apagar_btn:
-                try:
-                    supabase = obter_cliente_supabase()
-                    eliminar_transacao(supabase, id_escolhido)
+                if apagados or atualizados:
                     st.cache_data.clear()
-                    st.success(f"Transação #{id_escolhido} apagada!")
+                    st.success(
+                        f"Alterações aplicadas no Supabase: {atualizados} atualizada(s) e {apagados} apagada(s)."
+                    )
                     st.rerun()
-                except Exception as e:
-                    st.error(f"Erro ao apagar transação: {e}")
+                else:
+                    st.info("Não foram detetadas alterações nem linhas marcadas para apagar.")
+            except Exception as e:
+                st.error(f"Erro ao aplicar alterações: {e}")
 
 
 # --- Separador 4: Importar transações de Excel ---
