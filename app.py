@@ -9,6 +9,8 @@ import streamlit as st
 from motor_carteira import (
     atualizar_transacao,
     calcular_carteira,
+    calcular_rentabilidade_anual,
+    calcular_variacao_diaria_carteira,
     eliminar_transacao,
     inserir_transacao,
     ler_transacoes,
@@ -101,11 +103,13 @@ def carregar_dados_carteira():
     supabase = obter_cliente_supabase()
     transacoes = ler_transacoes(supabase)
     resumo = calcular_carteira(transacoes)
-    return transacoes, resumo
+    df_variacao = calcular_variacao_diaria_carteira(transacoes)
+    df_anual = calcular_rentabilidade_anual(df_variacao)
+    return transacoes, resumo, df_variacao, df_anual
 
 
 try:
-    transacoes, resumo = carregar_dados_carteira()
+    transacoes, resumo, df_variacao_carteira, df_rentabilidade_anual = carregar_dados_carteira()
 except Exception as e:
     st.error(f"Ocorreu um problema ao carregar os dados: {e}")
     st.code(traceback.format_exc())
@@ -450,6 +454,116 @@ with tab_resumo:
                         plt.close(fig_m)
                     else:
                         st.info("Sem exposição cambial calculada.")
+
+        # --- Linha 3: Gráfico de linha com a variação da rentabilidade da carteira + Tabela anual ---
+        st.markdown("<div style='height: 0.25rem;'></div>", unsafe_allow_html=True)
+        row3_col1, row3_col2 = st.columns([1.65, 1.0], gap="medium")
+
+        with row3_col1:
+            with st.container(border=True):
+                st.markdown(
+                    '<div class="dash-card-title">Evolução da Rentabilidade da Carteira (%)</div>',
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    '<div class="dash-card-sub">Gráfico de linha da rentabilidade acumulada em EUR no mês selecionado</div>',
+                    unsafe_allow_html=True,
+                )
+
+                if df_variacao_carteira is None or df_variacao_carteira.empty:
+                    st.info("Sem dados históricos suficientes para calcular a rentabilidade diária.")
+                else:
+                    meses_disp = sorted(df_variacao_carteira["Mes"].unique().tolist(), reverse=True)
+                    col_f_mes, col_res_mes = st.columns([1.15, 2.85])
+
+                    with col_f_mes:
+                        mes_sel = st.selectbox("Filtrar por mês", options=meses_disp, key="mes_rentabilidade_carteira")
+
+                    df_mes = df_variacao_carteira[df_variacao_carteira["Mes"] == mes_sel].copy()
+                    rent_fim_mes = float(df_mes["Rentabilidade_Pct"].iloc[-1]) if not df_mes.empty else 0.0
+                    valor_fim_mes = float(df_mes["Valor_EUR"].iloc[-1]) if not df_mes.empty else 0.0
+
+                    with col_res_mes:
+                        st.markdown(
+                            f"**Rentabilidade no fecho ({mes_sel}):** `{rent_fim_mes:+.2f}%` &nbsp;•&nbsp; "
+                            f"**Valor no fecho:** `{valor_fim_mes:,.2f} €`".replace(",", " ")
+                        )
+
+                    dias_lbl = df_mes["Data"].str.slice(5).tolist()
+                    vals_rent = df_mes["Rentabilidade_Pct"].tolist()
+
+                    fig_lin, ax_lin = plt.subplots(figsize=(7.6, 3.6), dpi=130)
+                    fig_lin.patch.set_alpha(0.0)
+                    ax_lin.patch.set_alpha(0.0)
+
+                    ax_lin.plot(
+                        dias_lbl,
+                        vals_rent,
+                        color="#2563EB",
+                        linewidth=2.3,
+                        marker="o",
+                        markersize=3.8,
+                        label="Rentabilidade (%)",
+                    )
+                    ax_lin.axhline(0, color="#64748B", linewidth=1, linestyle="--")
+
+                    arr_rent = np.array(vals_rent, dtype=float)
+                    ax_lin.fill_between(
+                        dias_lbl,
+                        arr_rent,
+                        0,
+                        where=(arr_rent >= 0),
+                        color="#10B981",
+                        alpha=0.12,
+                        interpolate=True,
+                    )
+                    ax_lin.fill_between(
+                        dias_lbl,
+                        arr_rent,
+                        0,
+                        where=(arr_rent < 0),
+                        color="#EF4444",
+                        alpha=0.12,
+                        interpolate=True,
+                    )
+
+                    ax_lin.set_ylabel("Rentabilidade (%)", fontsize=8.5, color="#475569")
+                    ax_lin.set_xlabel(f"Dias ({mes_sel})", fontsize=8.5, color="#475569")
+                    ax_lin.tick_params(axis="x", rotation=45)
+                    ax_lin.grid(axis="y", linestyle="--", alpha=0.35, color="#CBD5E1")
+                    ax_lin.set_axisbelow(True)
+                    configurar_eixos_limpos(ax_lin)
+
+                    fig_lin.tight_layout()
+                    st.pyplot(fig_lin)
+                    plt.close(fig_lin)
+
+        with row3_col2:
+            with st.container(border=True):
+                st.markdown(
+                    '<div class="dash-card-title">Rentabilidade por Ano</div>',
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    '<div class="dash-card-sub">Resumo no fecho de cada ano (em EUR)</div>',
+                    unsafe_allow_html=True,
+                )
+
+                if df_rentabilidade_anual is None or df_rentabilidade_anual.empty:
+                    st.info("Sem dados anuais calculados.")
+                else:
+                    st.dataframe(
+                        df_rentabilidade_anual,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Ano": st.column_config.NumberColumn("Ano", format="%d"),
+                            "Custo (€)": st.column_config.NumberColumn("Custo", format="%.2f €"),
+                            "Valor fecho (€)": st.column_config.NumberColumn("Valor fecho", format="%.2f €"),
+                            "Lucro/Prejuízo (€)": st.column_config.NumberColumn("Lucro/Prejuízo", format="%+.2f €"),
+                            "Rentabilidade (%)": st.column_config.NumberColumn("Rentab.", format="%+.2f%%"),
+                        },
+                    )
 
         st.divider()
 

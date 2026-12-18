@@ -1,6 +1,8 @@
 import os
 from dotenv import load_dotenv
-from supabase import create_client, Client
+import numpy as np
+import pandas as pd
+from supabase import Client, create_client
 import streamlit as st
 import yfinance as yf
 
@@ -218,7 +220,9 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
         try:
             preco_atual_eur, moeda_mercado = obter_preco_e_moeda(ticker, taxa_eur_usd)
         except Exception as erro_cotacao:
-            avisos.append(f"Sem cotação atual para {ticker} ({erro_cotacao}). Valor atual assumido como 0,00 €.")
+            avisos.append(
+                f"Sem cotação atual para {ticker} ({erro_cotacao}). Valor atual assumido como 0,00 €."
+            )
             preco_atual_eur, moeda_mercado = 0.0, "N/D"
 
         valor_posicao_eur = qtd_atual * preco_atual_eur
@@ -263,3 +267,175 @@ def calcular_carteira(transacoes: list[dict]) -> dict:
         "posicoes": linhas_resumo,
         "avisos": avisos,
     }
+
+
+def calcular_variacao_diaria_carteira(transacoes: list[dict]) -> pd.DataFrame:
+    """
+    Reconstrói a série diária (em EUR) da posição total da carteira e da rentabilidade acumulada
+    a partir das transações e do histórico diário de preços no yfinance.
+    Devolve colunas: Data, Mes, Ano, Valor_EUR, Custo_EUR, Lucro_EUR, Rentabilidade_Pct, Variacao_EUR, Variacao_Pct.
+    """
+    colunas_vazias = [
+        "Data",
+        "Mes",
+        "Ano",
+        "Valor_EUR",
+        "Custo_EUR",
+        "Lucro_EUR",
+        "Rentabilidade_Pct",
+        "Variacao_EUR",
+        "Variacao_Pct",
+    ]
+    if not transacoes:
+        return pd.DataFrame(columns=colunas_vazias)
+
+    df_tx = pd.DataFrame(transacoes).copy()
+    df_tx["Data_dt"] = pd.to_datetime(df_tx["Data"], errors="coerce")
+    df_tx["Ticker"] = df_tx["Ticker"].astype(str).str.strip().str.upper()
+    df_tx["Tipo"] = df_tx["Tipo"].astype(str).str.strip()
+    df_tx["Moeda"] = df_tx["Moeda"].apply(normalizar_moeda)
+    for col in ["Quantidade", "Preco", "Comissao"]:
+        df_tx[col] = pd.to_numeric(df_tx[col], errors="coerce").fillna(0.0)
+
+    df_tx = df_tx.dropna(subset=["Data_dt"]).sort_values(["Data_dt", "id"])
+    if df_tx.empty:
+        return pd.DataFrame(columns=colunas_vazias)
+
+    data_inicio = df_tx["Data_dt"].min().strftime("%Y-%m-%d")
+    hoje = pd.Timestamp.today().normalize()
+    data_fim = (hoje + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    calendario = pd.date_range(start=data_inicio, end=hoje, freq="D")
+
+    # Histórico diário EUR/USD
+    fx_hist = yf.Ticker("EURUSD=X").history(start=data_inicio, end=data_fim)
+    serie_fx = pd.Series(1.0, index=calendario, dtype=float)
+    if fx_hist is not None and not fx_hist.empty and "Close" in fx_hist:
+        fx_close = fx_hist["Close"].dropna()
+        if not fx_close.empty:
+            fx_close.index = pd.to_datetime(fx_close.index).tz_localize(None).normalize()
+            fx_close = fx_close[~fx_close.index.duplicated(keep="last")]
+            serie_fx = fx_close.reindex(calendario).ffill().bfill().fillna(1.0)
+
+    tickers_unicos = sorted(df_tx["Ticker"].unique().tolist())
+    valores_por_ticker: dict[str, pd.Series] = {}
+    custos_por_ticker: dict[str, pd.Series] = {}
+
+    for tkr in tickers_unicos:
+        qtd_diaria = pd.Series(0.0, index=calendario, dtype=float)
+        custo_diario = pd.Series(0.0, index=calendario, dtype=float)
+        qtd_acc = 0.0
+        custo_acc = 0.0
+
+        tx_tkr = df_tx[df_tx["Ticker"] == tkr].sort_values(["Data_dt", "id"])
+        for _, r in tx_tkr.iterrows():
+            dia_r = r["Data_dt"].normalize()
+            if dia_r not in calendario:
+                continue
+            fx_dia = float(serie_fx.loc[dia_r]) if serie_fx.loc[dia_r] > 0 else 1.0
+            moeda_tx = r["Moeda"]
+            qtd_tx = float(r["Quantidade"])
+            preco_eur_tx = para_eur(float(r["Preco"]), moeda_tx, fx_dia)
+            com_eur_tx = para_eur(float(r["Comissao"]), moeda_tx, fx_dia)
+            tipo_tx = r["Tipo"]
+
+            if tipo_tx == "Compra":
+                qtd_acc += qtd_tx
+                custo_acc += (qtd_tx * preco_eur_tx) + com_eur_tx
+            elif tipo_tx == "Venda":
+                if qtd_acc > 0:
+                    preco_med = custo_acc / qtd_acc
+                    qtd_vendida = min(qtd_tx, qtd_acc)
+                    custo_acc -= qtd_vendida * preco_med
+                    qtd_acc -= qtd_vendida
+                    if qtd_acc <= 1e-12:
+                        qtd_acc = 0.0
+                        custo_acc = 0.0
+            elif tipo_tx == "Comissão":
+                custo_acc += com_eur_tx
+
+            qtd_diaria.loc[dia_r:] = qtd_acc
+            custo_diario.loc[dia_r:] = custo_acc
+
+        custos_por_ticker[tkr] = custo_diario
+
+        hist_t = yf.Ticker(tkr).history(start=data_inicio, end=data_fim)
+        if hist_t is None or hist_t.empty or "Close" not in hist_t:
+            continue
+
+        fechos_t = hist_t["Close"].dropna()
+        if fechos_t.empty:
+            continue
+
+        fechos_t.index = pd.to_datetime(fechos_t.index).tz_localize(None).normalize()
+        fechos_t = fechos_t[~fechos_t.index.duplicated(keep="last")]
+        preco_serie = fechos_t.reindex(calendario).ffill()
+
+        moeda_t = "EUR"
+        try:
+            fi = getattr(yf.Ticker(tkr), "fast_info", None)
+            if fi is not None:
+                c_moeda = fi.get("currency") if isinstance(fi, dict) else getattr(fi, "currency", None)
+                if c_moeda:
+                    moeda_t = str(c_moeda).upper()
+        except Exception:
+            pass
+
+        preco_eur = (preco_serie / serie_fx) if moeda_t == "USD" else preco_serie
+        valores_por_ticker[tkr] = (qtd_diaria * preco_eur).fillna(0.0)
+
+    if not valores_por_ticker:
+        return pd.DataFrame(columns=colunas_vazias)
+
+    valor_total_diario = pd.DataFrame(valores_por_ticker).sum(axis=1)
+    custo_total_diario = pd.DataFrame(custos_por_ticker).sum(axis=1)
+
+    df_res = pd.DataFrame(
+        {
+            "Data_dt": calendario,
+            "Valor_EUR": valor_total_diario.values,
+            "Custo_EUR": custo_total_diario.values,
+        }
+    )
+    df_res["Lucro_EUR"] = df_res["Valor_EUR"] - df_res["Custo_EUR"]
+    df_res["Rentabilidade_Pct"] = np.where(
+        df_res["Custo_EUR"] > 0,
+        (df_res["Lucro_EUR"] / df_res["Custo_EUR"]) * 100.0,
+        0.0,
+    )
+    df_res["Variacao_EUR"] = df_res["Valor_EUR"].diff().fillna(0.0)
+    prev_val = df_res["Valor_EUR"].shift(1)
+    df_res["Variacao_Pct"] = np.where(
+        (prev_val.notna()) & (prev_val > 0),
+        (df_res["Variacao_EUR"] / prev_val) * 100.0,
+        0.0,
+    )
+    df_res["Data"] = df_res["Data_dt"].dt.strftime("%Y-%m-%d")
+    df_res["Mes"] = df_res["Data_dt"].dt.strftime("%Y-%m")
+    df_res["Ano"] = df_res["Data_dt"].dt.year
+    return df_res[colunas_vazias]
+
+
+def calcular_rentabilidade_anual(df_variacao: pd.DataFrame) -> pd.DataFrame:
+    """Agrupa a série diária por ano para mostrar o resumo anual da rentabilidade da carteira."""
+    colunas = ["Ano", "Custo (€)", "Valor fecho (€)", "Lucro/Prejuízo (€)", "Rentabilidade (%)"]
+    if df_variacao is None or df_variacao.empty:
+        return pd.DataFrame(columns=colunas)
+
+    linhas = []
+    for ano, grupo in df_variacao.groupby("Ano", sort=True):
+        ultimo = grupo.iloc[-1]
+        custo_ano = float(ultimo["Custo_EUR"])
+        valor_ano = float(ultimo["Valor_EUR"])
+        lucro_ano = float(ultimo["Lucro_EUR"])
+        rent_ano = float(ultimo["Rentabilidade_Pct"])
+        linhas.append(
+            {
+                "Ano": int(ano),
+                "Custo (€)": round(custo_ano, 2),
+                "Valor fecho (€)": round(valor_ano, 2),
+                "Lucro/Prejuízo (€)": round(lucro_ano, 2),
+                "Rentabilidade (%)": round(rent_ano, 2),
+            }
+        )
+
+    return pd.DataFrame(linhas).sort_values("Ano", ascending=False).reset_index(drop=True)
