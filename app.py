@@ -65,7 +65,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-ATIVAR_PASSWORD = False
+ATIVAR_PASSWORD = True
 
 
 # --- Proteção por palavra-passe ---
